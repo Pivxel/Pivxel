@@ -1,0 +1,108 @@
+use crate::canvas::SharedStudioState;
+
+use super::pixui::{PixUi, Rect};
+use super::skin::{IconKind, COL_ACCENT_GOLD};
+
+pub fn show_palette_panel(
+    ui: &mut PixUi<'_>,
+    rect: Rect,
+    shared_state: &SharedStudioState,
+    scroll_y: &mut i32,
+) {
+    ui.panel(rect);
+
+    let (colors, primary) = {
+        let guard = shared_state.lock().expect("studio state lock");
+        (guard.doc.palette.colors.clone(), guard.primary_color)
+    };
+
+    ui.buf
+        .draw_text_shadow(rect.x + 6, rect.y + 6, "PALETTE", COL_ACCENT_GOLD);
+
+    let btn_y = rect.y + 17;
+    let half_w = (rect.w - 14) / 2;
+    if ui.button(
+        Rect::new(rect.x + 5, btn_y, half_w, 15),
+        "Add",
+        Some(IconKind::Plus),
+        false,
+        true,
+        Some("Add primary color"),
+    ) {
+        let mut guard = shared_state.lock().expect("studio state lock");
+        let color = guard.primary_color;
+        guard.apply_add_palette_color(color);
+    }
+
+    let selected_idx = colors.iter().position(|&c| c == primary);
+    let can_remove = colors.len() > 1 && selected_idx.is_some();
+    if ui.button(
+        Rect::new(rect.x + 9 + half_w, btn_y, half_w, 15),
+        "Del",
+        None,
+        false,
+        can_remove,
+        Some("Remove active color"),
+    ) {
+        if let Some(idx) = selected_idx {
+            let mut guard = shared_state.lock().expect("studio state lock");
+            let _ = guard.apply_remove_palette_color(idx);
+        }
+    }
+
+    let well = Rect::new(rect.x + 5, btn_y + 19, rect.w - 10, rect.h - 42);
+    ui.sunken(well);
+
+    let inner = well.inset(3);
+    let cols = 4i32;
+    let gap = 2i32;
+    let cell = ((inner.w - gap * (cols - 1)) / cols).max(10);
+    let rows = ((colors.len() as i32) + cols - 1) / cols;
+    let content_h = rows * (cell + gap);
+    let max_scroll = (content_h - inner.h).max(0);
+
+    if ui.hovered(well) && ui.input.scroll_y.abs() > 0.0 {
+        *scroll_y = (*scroll_y - (ui.input.scroll_y * 12.0) as i32).clamp(0, max_scroll);
+    }
+    *scroll_y = (*scroll_y).clamp(0, max_scroll);
+
+    let prev_clip = ui.buf.clip_rect();
+    ui.buf.set_clip(inner.intersect(prev_clip));
+
+    let mut select_color = None;
+    let mut remove_idx = None;
+
+    for (idx, &color) in colors.iter().enumerate() {
+        let col = (idx as i32) % cols;
+        let row = (idx as i32) / cols;
+        let sx = inner.x + col * (cell + gap);
+        let sy = inner.y + row * (cell + gap) - *scroll_y;
+        let swatch_rect = Rect::new(sx, sy, cell, cell);
+        if swatch_rect.bottom() < inner.y || swatch_rect.y > inner.bottom() {
+            continue;
+        }
+        let is_active = color == primary;
+        ui.draw_color_swatch(swatch_rect, color, is_active);
+
+        if ui.hovered(swatch_rect) {
+            ui.set_tooltip(format!("{}\nLMB: pick | RMB: del", color.to_hex()));
+            if ui.input.left_pressed {
+                select_color = Some(color);
+            } else if ui.input.right_pressed && colors.len() > 1 {
+                remove_idx = Some(idx);
+            }
+        }
+    }
+
+    ui.buf.set_clip(prev_clip);
+
+    if select_color.is_some() || remove_idx.is_some() {
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Some(c) = select_color {
+            guard.primary_color = c;
+        }
+        if let Some(idx) = remove_idx {
+            let _ = guard.apply_remove_palette_color(idx);
+        }
+    }
+}

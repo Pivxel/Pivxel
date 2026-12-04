@@ -1,0 +1,311 @@
+//! Renders what an AI client needs to *see*: the canvas scaled up with a pixel
+//! grid, coordinate rulers, optional reference image (underneath or side by
+//! side) and several frames in one image.
+
+use crate::canvas::reference::under;
+use crate::canvas::{RgbaColor, StudioState};
+use crate::export::encode_rgba_png;
+use crate::ui::font::{draw_text_into, measure_text, GLYPH_H};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceMode {
+    Off,
+    Under,
+    Side,
+}
+
+#[derive(Clone, Debug)]
+pub struct PreviewOptions {
+    /// Frames to show, in order.
+    pub frames: Vec<usize>,
+    /// Pixel scale; None picks one automatically.
+    pub scale: Option<u32>,
+    pub grid: bool,
+    pub rulers: bool,
+    pub reference: ReferenceMode,
+    /// None = checkerboard.
+    pub background: Option<RgbaColor>,
+    /// Panels per row before wrapping.
+    pub columns: u32,
+    /// Show only this layer (by index) instead of the composite.
+    pub layer: Option<usize>,
+}
+
+pub struct Preview {
+    pub width: u32,
+    pub height: u32,
+    pub scale: u32,
+    pub png: Vec<u8>,
+}
+
+const MAX_SIDE: u32 = 1600;
+const TEXT_SCALE: i32 = 2;
+const PAD: i32 = 6;
+const GAP: i32 = 16;
+const PAGE_BG: RgbaColor = RgbaColor::new(36, 34, 44, 255);
+const TEXT: RgbaColor = RgbaColor::new(230, 226, 240, 255);
+const TEXT_DIM: RgbaColor = RgbaColor::new(150, 146, 166, 255);
+
+struct Canvas {
+    w: i32,
+    h: i32,
+    px: Vec<RgbaColor>,
+}
+
+impl Canvas {
+    fn new(w: i32, h: i32) -> Self {
+        Self { w, h, px: vec![PAGE_BG; (w * h) as usize] }
+    }
+    fn put(&mut self, x: i32, y: i32, c: RgbaColor) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h || c.a == 0 {
+            return;
+        }
+        let i = (y * self.w + x) as usize;
+        self.px[i] = crate::canvas::blend_over(self.px[i], c);
+    }
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: RgbaColor) {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                self.put(xx, yy, c);
+            }
+        }
+    }
+    fn text(&mut self, x: i32, y: i32, s: &str, c: RgbaColor) {
+        draw_text_into(0, 0, s, c, |gx, gy, col| {
+            self.rect(x + gx * TEXT_SCALE, y + gy * TEXT_SCALE, TEXT_SCALE, TEXT_SCALE, col)
+        });
+    }
+}
+
+fn text_w(s: &str) -> i32 {
+    measure_text(s) * TEXT_SCALE
+}
+const TEXT_H: i32 = GLYPH_H * TEXT_SCALE;
+
+struct PanelSrc {
+    title: String,
+    w: u32,
+    h: u32,
+    pixels: Vec<RgbaColor>,
+}
+
+fn label_step(size: u32, scale: u32) -> u32 {
+    let need = (text_w(&size.to_string()) + 6) as u32;
+    [1u32, 2, 4, 8, 16, 32, 64, 128, 256]
+        .into_iter()
+        .find(|s| s * scale >= need)
+        .unwrap_or(512)
+}
+
+fn ruler_w(p: &PanelSrc) -> i32 {
+    text_w(&p.h.saturating_sub(1).to_string()) + 6
+}
+
+fn panel_size(p: &PanelSrc, s: u32, rulers: bool) -> (i32, i32) {
+    let (rl, rt) = if rulers { (ruler_w(p), TEXT_H + 4) } else { (0, 0) };
+    let title = TEXT_H + 6;
+    (rl + (p.w * s) as i32 + 2, title + rt + (p.h * s) as i32 + 2)
+}
+
+fn draw_panel(cv: &mut Canvas, ox: i32, oy: i32, p: &PanelSrc, s: u32, o: &PreviewOptions) {
+    let (rl, rt) = if o.rulers { (ruler_w(p), TEXT_H + 4) } else { (0, 0) };
+    let title_h = TEXT_H + 6;
+    cv.text(ox, oy, &p.title, TEXT);
+    let ix = ox + rl + 1;
+    let iy = oy + title_h + rt + 1;
+    let si = s as i32;
+
+    // Frame
+    cv.rect(ix - 1, iy - 1, (p.w * s) as i32 + 2, (p.h * s) as i32 + 2, RgbaColor::new(10, 10, 14, 255));
+
+    // Pixels over background
+    let light = RgbaColor::new(204, 200, 212, 255);
+    let dark = RgbaColor::new(168, 164, 178, 255);
+    let chk = (si / 2).max(4);
+    for py in 0..p.h as i32 {
+        for px in 0..p.w as i32 {
+            let c = p.pixels[(py as u32 * p.w + px as u32) as usize];
+            for sy in 0..si {
+                for sx in 0..si {
+                    let (x, y) = (ix + px * si + sx, iy + py * si + sy);
+                    let bg = o.background.unwrap_or_else(|| {
+                        if ((px * si + sx) / chk + (py * si + sy) / chk) % 2 == 0 { light } else { dark }
+                    });
+                    cv.put(x, y, bg);
+                    cv.put(x, y, c);
+                }
+            }
+        }
+    }
+
+    // Grid: faint every pixel, strong every 8.
+    if o.grid && s >= 4 {
+        let minor = RgbaColor::new(0, 0, 0, 46);
+        let major = RgbaColor::new(0, 0, 0, 120);
+        for gx in 1..p.w as i32 {
+            let c = if gx % 8 == 0 { major } else { minor };
+            if gx % 8 == 0 || s >= 6 {
+                cv.rect(ix + gx * si, iy, 1, (p.h * s) as i32, c);
+            }
+        }
+        for gy in 1..p.h as i32 {
+            let c = if gy % 8 == 0 { major } else { minor };
+            if gy % 8 == 0 || s >= 6 {
+                cv.rect(ix, iy + gy * si, (p.w * s) as i32, 1, c);
+            }
+        }
+    }
+
+    // Rulers: numbers mark the pixel column/row they sit over.
+    if o.rulers {
+        let step = label_step(p.w.max(p.h), s);
+        let mut x = 0;
+        while x < p.w {
+            let t = x.to_string();
+            let cx = ix + (x * s) as i32 + si / 2 - text_w(&t) / 2;
+            cv.text(cx, iy - rt - 1, &t, TEXT_DIM);
+            x += step;
+        }
+        let mut y = 0;
+        while y < p.h {
+            let t = y.to_string();
+            let cy = iy + (y * s) as i32 + si / 2 - TEXT_H / 2;
+            cv.text(ix - 3 - text_w(&t), cy, &t, TEXT_DIM);
+            y += step;
+        }
+    }
+}
+
+pub fn auto_scale(w: u32, h: u32) -> u32 {
+    (512 / w.max(h)).clamp(1, 32)
+}
+
+pub fn render_preview(state: &StudioState, o: &PreviewOptions) -> Result<Preview, String> {
+    let doc = &state.doc;
+    if o.frames.is_empty() {
+        return Err("No frames selected for preview".into());
+    }
+    let reference = state.reference.as_ref().filter(|r| r.visible);
+    let aligned_ref = reference.map(|r| r.aligned(doc.width, doc.height));
+
+    let mut panels = Vec::new();
+    for &f in &o.frames {
+        let mut pixels = match o.layer {
+            Some(li) => {
+                let frame = doc.frames.get(f).ok_or_else(|| format!("Frame index {} out of range", f))?;
+                frame.layers.get(li).ok_or_else(|| format!("Layer index {} out of range", li))?.pixels.clone()
+            }
+            None => doc.composite_frame(f)?,
+        };
+        if o.reference == ReferenceMode::Under {
+            if let Some(r) = &aligned_ref {
+                pixels = under(&pixels, r);
+            }
+        }
+        let title = if o.frames.len() > 1 || doc.frames.len() > 1 {
+            format!("FRAME {}", f)
+        } else {
+            format!("CANVAS {}x{}", doc.width, doc.height)
+        };
+        panels.push(PanelSrc { title, w: doc.width, h: doc.height, pixels });
+    }
+    if o.reference == ReferenceMode::Side {
+        if let Some(r) = reference {
+            // Side panel shows the reference at full strength for comparison.
+            panels.push(PanelSrc {
+                title: format!("REFERENCE {}x{}", r.width, r.height),
+                w: r.width,
+                h: r.height,
+                pixels: r.pixels.clone(),
+            });
+        }
+    }
+
+    let cols = o.columns.max(1) as usize;
+    let max_w = panels.iter().map(|p| p.w).max().unwrap_or(1);
+    let max_h = panels.iter().map(|p| p.h).max().unwrap_or(1);
+    let mut s = o.scale.unwrap_or_else(|| auto_scale(max_w, max_h)).clamp(1, 64);
+
+    // Shrink scale until the whole sheet fits.
+    let layout = |s: u32| -> (i32, i32, Vec<(i32, i32)>) {
+        let mut pos = Vec::new();
+        let (mut x, mut y, mut row_h, mut total_w) = (PAD, PAD, 0, 0);
+        for (i, p) in panels.iter().enumerate() {
+            if i > 0 && i % cols == 0 {
+                x = PAD;
+                y += row_h + GAP;
+                row_h = 0;
+            }
+            let (pw, ph) = panel_size(p, s, o.rulers);
+            pos.push((x, y));
+            x += pw + GAP;
+            total_w = total_w.max(x - GAP + PAD);
+            row_h = row_h.max(ph);
+        }
+        (total_w, y + row_h + PAD, pos)
+    };
+    let (mut tw, mut th, mut pos) = layout(s);
+    while s > 1 && (tw as u32 > MAX_SIDE || th as u32 > MAX_SIDE) {
+        s -= 1;
+        (tw, th, pos) = layout(s);
+    }
+
+    let mut cv = Canvas::new(tw, th);
+    for (p, &(x, y)) in panels.iter().zip(&pos) {
+        draw_panel(&mut cv, x, y, p, s, o);
+    }
+    let rgba: Vec<u8> = cv.px.iter().flat_map(|c| [c.r, c.g, c.b, 255]).collect();
+    let png = encode_rgba_png(tw as u32, th as u32, &rgba)?;
+    Ok(Preview { width: tw as u32, height: th as u32, scale: s, png })
+}
+
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn preview_renders_scaled_pixels() {
+        let mut st = StudioState::new();
+        st.apply_create_canvas(4, 4, RgbaColor::TRANSPARENT, false).unwrap();
+        st.doc.set_pixel(0, 0, RgbaColor::rgb(255, 0, 0));
+        let o = PreviewOptions {
+            frames: vec![0],
+            scale: Some(10),
+            grid: false,
+            rulers: false,
+            reference: ReferenceMode::Off,
+            background: Some(RgbaColor::WHITE),
+            columns: 4,
+            layer: None,
+        };
+        let p = render_preview(&st, &o).unwrap();
+        let img = image::load_from_memory(&p.png).unwrap().to_rgba8();
+        // Pixel (0,0) occupies a 10x10 block right after padding + title + frame.
+        let ix = PAD as u32 + 1;
+        let iy = PAD as u32 + (TEXT_H + 6) as u32 + 1;
+        assert_eq!(img.get_pixel(ix + 5, iy + 5).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(ix + 15, iy + 5).0, [255, 255, 255, 255]);
+    }
+}

@@ -1,0 +1,292 @@
+pub mod document;
+pub mod draw;
+pub mod history;
+pub mod icon;
+pub mod layer;
+pub mod lint;
+pub mod palette;
+pub mod reference;
+pub mod tools;
+
+pub use reference::ReferenceImage;
+
+use std::sync::{Arc, Mutex};
+
+pub use document::{
+    grayscale_palette, CanvasDocument, ColorMode, DEFAULT_CANVAS_HEIGHT, DEFAULT_CANVAS_WIDTH, DEFAULT_FPS, MAX_CANVAS_SIZE,
+    MIN_CANVAS_SIZE,
+};
+pub use history::{History, MAX_HISTORY};
+pub use layer::{blend_over, Frame, Layer};
+pub use palette::{parse_hex_color, Palette, RgbaColor};
+pub use tools::{bresenham_line, sample_eyedropper, ToolController, ToolKind};
+
+pub type SharedStudioState = Arc<Mutex<StudioState>>;
+pub type RepaintCallback = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct StudioState {
+    pub doc: CanvasDocument,
+    pub history: History,
+    pub primary_color: RgbaColor,
+    pub revision: u64,
+    pub last_mcp_tool: Option<String>,
+    /// Locked reference image drawn under the canvas; not saved or exported.
+    pub reference: Option<ReferenceImage>,
+}
+
+impl Default for StudioState {
+    fn default() -> Self {
+        Self {
+            doc: CanvasDocument::default(),
+            history: History::new(),
+            primary_color: RgbaColor::BLACK,
+            revision: 0,
+            last_mcp_tool: None,
+            reference: None,
+        }
+    }
+}
+
+impl StudioState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn new_shared() -> SharedStudioState {
+        Arc::new(Mutex::new(Self::new()))
+    }
+
+    pub fn apply_create_canvas(
+        &mut self,
+        width: u32,
+        height: u32,
+        bg_color: RgbaColor,
+        preserve_existing: bool,
+    ) -> Result<(), String> {
+        CanvasDocument::validate_dimensions(width, height)?;
+        let snapshot = self.doc.clone();
+        if preserve_existing {
+            self.doc.resize(width, height, bg_color)?;
+        } else {
+            self.doc = CanvasDocument::new_canvas(width, height, bg_color)?;
+        }
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Fresh sprite with a color mode (one undo step). Grayscale sprites get a gray
+    /// palette; the background is mapped into the mode too.
+    pub fn apply_new_sprite(
+        &mut self,
+        width: u32,
+        height: u32,
+        bg_color: RgbaColor,
+        mode: ColorMode,
+    ) -> Result<(), String> {
+        let mut doc = CanvasDocument::new_canvas(width, height, RgbaColor::TRANSPARENT)?;
+        if mode == ColorMode::Grayscale {
+            doc.palette.colors = grayscale_palette();
+        }
+        doc.color_mode = mode;
+        let bg = doc.constrain(bg_color);
+        for p in doc.frames[0].layers[0].pixels.iter_mut() {
+            *p = bg;
+        }
+        let snapshot = std::mem::replace(&mut self.doc, doc);
+        self.history.push(snapshot);
+        self.primary_color = self.doc.constrain(self.primary_color);
+        if self.primary_color.a == 0 {
+            self.primary_color = RgbaColor::BLACK;
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_set_pixels(&mut self, pixels: &[(i32, i32, RgbaColor)]) -> (u32, u32) {
+        let mut in_bounds_count = 0u32;
+        let mut out_of_bounds_count = 0u32;
+        for &(x, y, _) in pixels {
+            if self.doc.in_bounds(x, y) {
+                in_bounds_count += 1;
+            } else {
+                out_of_bounds_count += 1;
+            }
+        }
+
+        if in_bounds_count > 0 {
+            let snapshot = self.doc.clone();
+            for &(x, y, color) in pixels {
+                self.doc.set_pixel(x, y, color);
+            }
+            self.history.push(snapshot);
+            self.revision += 1;
+        }
+
+        (in_bounds_count, out_of_bounds_count)
+    }
+
+    pub fn apply_fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: RgbaColor) -> u32 {
+        let snapshot = self.doc.clone();
+        let written = self.doc.fill_rect(x, y, w, h, color);
+        if written > 0 {
+            self.history.push(snapshot);
+            self.revision += 1;
+        }
+        written
+    }
+
+    pub fn apply_flood_fill(
+        &mut self,
+        x: i32,
+        y: i32,
+        color: RgbaColor,
+    ) -> Result<u32, String> {
+        let snapshot = self.doc.clone();
+        let count = self.doc.flood_fill(x, y, color)?;
+        if count > 0 {
+            self.history.push(snapshot);
+            self.revision += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn apply_set_palette(&mut self, colors: Vec<RgbaColor>) -> Result<(), String> {
+        if colors.is_empty() {
+            return Err("Palette cannot be empty".to_string());
+        }
+        let snapshot = self.doc.clone();
+        self.doc.palette.set_palette(colors)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_add_palette_color(&mut self, color: RgbaColor) {
+        if !self.doc.palette.colors.contains(&color) {
+            let snapshot = self.doc.clone();
+            self.doc.palette.add_color(color);
+            self.history.push(snapshot);
+            self.revision += 1;
+        }
+    }
+
+    pub fn apply_remove_palette_color(&mut self, idx: usize) -> Result<(), String> {
+        let snapshot = self.doc.clone();
+        self.doc.palette.remove_color(idx)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_manage_layer(&mut self, action: &str, name: &str) -> Result<String, String> {
+        let snapshot = self.doc.clone();
+        let message = self.doc.manage_layer(action, name)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(message)
+    }
+
+    pub fn apply_add_frame(&mut self) {
+        let snapshot = self.doc.clone();
+        self.doc.add_frame();
+        self.history.push(snapshot);
+        self.revision += 1;
+    }
+
+    pub fn apply_duplicate_frame(&mut self) {
+        let snapshot = self.doc.clone();
+        self.doc.duplicate_frame();
+        self.history.push(snapshot);
+        self.revision += 1;
+    }
+
+    pub fn apply_delete_frame(&mut self) -> Result<(), String> {
+        if self.doc.frames.len() <= 1 {
+            return Err("Cannot delete the last remaining frame".to_string());
+        }
+        let snapshot = self.doc.clone();
+        self.doc.delete_frame()?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_select_frame(&mut self, idx: usize) -> Result<(), String> {
+        self.doc.select_frame(idx)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_set_fps(&mut self, fps: u32) {
+        self.doc.set_fps(fps);
+        self.revision += 1;
+    }
+
+    /// Run an edit as one undo step. `f` returns how many pixels changed;
+    /// nothing is recorded when it returns 0 or an error.
+    pub fn apply_edit<F>(&mut self, f: F) -> Result<u32, String>
+    where
+        F: FnOnce(&mut CanvasDocument) -> Result<u32, String>,
+    {
+        let snapshot = self.doc.clone();
+        match f(&mut self.doc) {
+            Ok(0) => {
+                self.doc = snapshot;
+                Ok(0)
+            }
+            Ok(n) => {
+                self.history.push(snapshot);
+                self.revision += 1;
+                Ok(n)
+            }
+            Err(e) => {
+                self.doc = snapshot;
+                Err(e)
+            }
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if self.history.undo(&mut self.doc) {
+            self.revision += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if self.history.redo(&mut self.doc) {
+            self.revision += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_state_atomic_validation_and_history_eviction() {
+        let mut state = StudioState::new();
+        assert!(state.apply_create_canvas(0, 10, RgbaColor::BLACK, false).is_err());
+        assert!(state.apply_set_palette(vec![]).is_err());
+        assert!(state.apply_manage_layer("delete", "Layer 1").is_err());
+        assert!(state.apply_flood_fill(-1, 0, RgbaColor::WHITE).is_err());
+        assert_eq!(state.revision, 0);
+        assert!(!state.history.can_undo());
+
+        for i in 0..(MAX_HISTORY + 10) {
+            let color = RgbaColor::rgb((i % 250 + 1) as u8, 10, 20);
+            state.apply_set_pixels(&[(0, 0, color)]);
+        }
+        assert_eq!(state.history.undo_len(), MAX_HISTORY);
+        assert!(state.undo());
+        assert!(state.redo());
+    }
+}

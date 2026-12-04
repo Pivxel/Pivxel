@@ -1,0 +1,166 @@
+use crate::canvas::{SharedStudioState, ToolController};
+
+use super::pixui::{PixUi, Rect};
+use super::skin::{IconKind, COL_ACCENT_GOLD, COL_STATUS_ERR};
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_layers_panel(
+    ui: &mut PixUi<'_>,
+    rect: Rect,
+    shared_state: &SharedStudioState,
+    tool_ctrl: &mut ToolController,
+    new_layer_name: &mut String,
+    layer_error: &mut Option<String>,
+    scroll_y: &mut i32,
+) {
+    ui.panel(rect);
+
+    let (layers, active_layer) = {
+        let guard = shared_state.lock().expect("studio state lock");
+        let frame = &guard.doc.frames[guard.doc.active_frame];
+        let info: Vec<(String, bool)> = frame
+            .layers
+            .iter()
+            .map(|l| (l.name.clone(), l.visible))
+            .collect();
+        (info, guard.doc.active_layer)
+    };
+
+    ui.buf
+        .draw_text_shadow(rect.x + 6, rect.y + 6, "LAYERS", COL_ACCENT_GOLD);
+
+    let row_y = rect.y + 17;
+    let add_w = 18;
+    let input_rect = Rect::new(rect.x + 5, row_y, rect.w - 12 - add_w, 15);
+    let input_resp = ui.text_input("new_layer", input_rect, new_layer_name, "New layer", 24);
+    let add_clicked = ui.button(
+        Rect::new(input_rect.right() + 2, row_y, add_w, 15),
+        "",
+        Some(IconKind::Plus),
+        false,
+        true,
+        Some("Add layer"),
+    );
+
+    if add_clicked || input_resp.committed {
+        let candidate = if new_layer_name.trim().is_empty() {
+            format!("Layer {}", layers.len() + 1)
+        } else {
+            new_layer_name.trim().to_string()
+        };
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        match guard.apply_manage_layer("create", &candidate) {
+            Ok(_) => {
+                new_layer_name.clear();
+                *layer_error = None;
+            }
+            Err(e) => {
+                *layer_error = Some(e);
+            }
+        }
+    }
+
+    let mut list_top = row_y + 19;
+    if let Some(err) = layer_error.as_deref() {
+        let prev_clip = ui.buf.clip_rect();
+        ui.buf.set_clip(rect.inset(4));
+        ui.buf.draw_text(rect.x + 6, list_top, err, COL_STATUS_ERR);
+        ui.buf.set_clip(prev_clip);
+        list_top += 11;
+    }
+
+    let del_h = 16;
+    let well_h = (rect.bottom() - list_top - del_h - 10).max(24);
+    let well = Rect::new(rect.x + 5, list_top, rect.w - 10, well_h);
+    ui.sunken(well);
+
+    let inner = well.inset(3);
+    let item_h = 16;
+    let content_h = (layers.len() as i32) * (item_h + 2);
+    let max_scroll = (content_h - inner.h).max(0);
+    if ui.hovered(well) && ui.input.scroll_y.abs() > 0.0 {
+        *scroll_y = (*scroll_y - (ui.input.scroll_y * 12.0) as i32).clamp(0, max_scroll);
+    }
+    *scroll_y = (*scroll_y).clamp(0, max_scroll);
+
+    let prev_clip = ui.buf.clip_rect();
+    ui.buf.set_clip(inner.intersect(prev_clip));
+
+    let mut select_name: Option<String> = None;
+    let mut toggle_name: Option<String> = None;
+
+    // Render top-most layer at the top of the stack.
+    for (row_idx, (idx, (name, visible))) in layers.iter().enumerate().rev().enumerate() {
+        let is_active = idx == active_layer;
+        let iy = inner.y + (row_idx as i32) * (item_h + 2) - *scroll_y;
+        if iy + item_h < inner.y || iy > inner.bottom() {
+            continue;
+        }
+
+        let eye_rect = Rect::new(inner.x, iy, 16, item_h);
+        let eye_icon = if *visible {
+            IconKind::EyeOpen
+        } else {
+            IconKind::EyeClosed
+        };
+        if ui.button(
+            eye_rect,
+            "",
+            Some(eye_icon),
+            *visible,
+            true,
+            Some("Toggle visibility"),
+        ) {
+            toggle_name = Some(name.clone());
+        }
+
+        let name_rect = Rect::new(eye_rect.right() + 2, iy, inner.w - 18, item_h);
+        if ui.button(name_rect, name, None, is_active, true, None) {
+            select_name = Some(name.clone());
+        }
+    }
+
+    ui.buf.set_clip(prev_clip);
+
+    let active_name = layers.get(active_layer).map(|(n, _)| n.clone());
+    let can_delete = layers.len() > 1 && active_name.is_some();
+    let del_rect = Rect::new(rect.x + 5, well.bottom() + 4, rect.w - 10, del_h);
+    if ui.button(
+        del_rect,
+        "Delete Layer",
+        Some(IconKind::Trash),
+        false,
+        can_delete,
+        Some("Delete active layer"),
+    ) {
+        if let Some(name) = active_name {
+            tool_ctrl.abort_stroke();
+            let mut guard = shared_state.lock().expect("studio state lock");
+            match guard.apply_manage_layer("delete", &name) {
+                Ok(_) => *layer_error = None,
+                Err(e) => *layer_error = Some(e),
+            }
+        }
+    }
+
+    if let Some(name) = select_name {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_manage_layer("select", &name) {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+
+    if let Some(name) = toggle_name {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_manage_layer("toggle_visibility", &name) {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+}

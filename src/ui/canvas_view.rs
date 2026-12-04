@@ -1,0 +1,732 @@
+use crate::canvas::{RgbaColor, SharedStudioState, ToolController, ToolKind};
+
+use super::pixui::{PixUi, Rect};
+use super::skin::{COL_ACCENT_GOLD, COL_OUTLINE, COL_WORKSPACE_BG};
+use super::{CanvasViewportState, Vec2};
+
+#[derive(Clone, Debug, Default)]
+pub struct CanvasCache {
+    pixels: Vec<RgbaColor>,
+    reference: Vec<RgbaColor>,
+    last_revision: u64,
+    last_frame: usize,
+    last_dims: (u32, u32),
+    eyedropper_dragging: bool,
+}
+
+impl CanvasCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn last_dims(&self) -> (u32, u32) {
+        self.last_dims
+    }
+
+    pub fn pixels(&self) -> &[RgbaColor] {
+        &self.pixels
+    }
+
+    pub fn clear_interaction(&mut self) {
+        self.eyedropper_dragging = false;
+    }
+
+    pub fn sync(&mut self, shared_state: &SharedStudioState) -> (u32, u32) {
+        let guard = shared_state.lock().expect("studio state lock");
+        let revision = guard.revision;
+        let active_frame = guard.doc.active_frame;
+        let width = guard.doc.width;
+        let height = guard.doc.height;
+        let expected_len = (width as usize).saturating_mul(height as usize);
+
+        if self.pixels.is_empty()
+            || revision != self.last_revision
+            || active_frame != self.last_frame
+            || (width, height) != self.last_dims
+            || self.pixels.len() != expected_len
+        {
+            self.pixels = guard
+                .doc
+                .composite_frame(active_frame)
+                .unwrap_or_default();
+            self.reference = guard
+                .reference
+                .as_ref()
+                .filter(|r| r.visible)
+                .map(|r| r.aligned(width, height))
+                .unwrap_or_default();
+            self.last_revision = revision;
+            self.last_frame = active_frame;
+            self.last_dims = (width, height);
+        }
+
+        (width, height)
+    }
+}
+
+pub struct CanvasViewOutput {
+    pub used_space_for_pan: bool,
+}
+
+fn screen_to_pixel_unclamped(
+    mx: f32,
+    my: f32,
+    canvas_x: f32,
+    canvas_y: f32,
+    zoom: f32,
+) -> (i32, i32) {
+    let px = ((mx - canvas_x) / zoom).floor() as i32;
+    let py = ((my - canvas_y) / zoom).floor() as i32;
+    (px, py)
+}
+
+fn screen_to_pixel(
+    mx: f32,
+    my: f32,
+    canvas_x: f32,
+    canvas_y: f32,
+    zoom: f32,
+    width: u32,
+    height: u32,
+) -> Option<(i32, i32)> {
+    let (px, py) = screen_to_pixel_unclamped(mx, my, canvas_x, canvas_y, zoom);
+    if px >= 0 && py >= 0 && px < width as i32 && py < height as i32 {
+        Some((px, py))
+    } else {
+        None
+    }
+}
+
+pub fn show_canvas_view(
+    ui: &mut PixUi<'_>,
+    avail_rect: Rect,
+    shared_state: &SharedStudioState,
+    tool_ctrl: &mut ToolController,
+    active_tool: ToolKind,
+    viewport: &mut CanvasViewportState,
+    cache: &mut CanvasCache,
+) -> CanvasViewOutput {
+    let mut output = CanvasViewOutput {
+        used_space_for_pan: false,
+    };
+
+    let (doc_w, doc_h) = {
+        let guard = shared_state.lock().expect("studio state lock");
+        (guard.doc.width, guard.doc.height)
+    };
+
+    if cache.last_dims() != (0, 0) && (doc_w, doc_h) != cache.last_dims() {
+        viewport.reset_view();
+    }
+
+    if viewport.needs_fit && avail_rect.w > 0 && avail_rect.h > 0 {
+        viewport.fit_to_rect(
+            Vec2::new(avail_rect.w as f32, avail_rect.h as f32),
+            doc_w,
+            doc_h,
+        );
+    }
+
+    let hovered = ui.hovered(avail_rect);
+    let space_down = ui.input.space_down;
+
+    if hovered
+        && (ui.input.middle_down
+            || ui.input.right_down
+            || (space_down && ui.input.left_down))
+    {
+        let (dx, dy) = ui.input.drag_delta();
+        viewport.pan.x += dx as f32;
+        viewport.pan.y += dy as f32;
+        if space_down && ui.input.left_down && (dx != 0 || dy != 0) {
+            output.used_space_for_pan = true;
+        }
+    }
+
+    let center_x = avail_rect.x as f32 + avail_rect.w as f32 * 0.5;
+    let center_y = avail_rect.y as f32 + avail_rect.h as f32 * 0.5;
+
+    if hovered && ui.input.scroll_y.abs() > 0.0 {
+        let old_zoom = viewport.zoom;
+        let factor = (1.18_f32).powf(ui.input.scroll_y);
+        let new_zoom = (old_zoom * factor).clamp(1.0, 64.0);
+        if (new_zoom - old_zoom).abs() > f32::EPSILON {
+            // Keep the canvas-space point under the cursor anchored during zoom.
+            let old_cx = center_x + viewport.pan.x;
+            let old_cy = center_y + viewport.pan.y;
+            let rel_x = (ui.input.mouse_x as f32 - old_cx) / old_zoom;
+            let rel_y = (ui.input.mouse_y as f32 - old_cy) / old_zoom;
+            viewport.pan.x = ui.input.mouse_x as f32 - center_x - rel_x * new_zoom;
+            viewport.pan.y = ui.input.mouse_y as f32 - center_y - rel_y * new_zoom;
+            viewport.zoom = new_zoom;
+        }
+    }
+
+    let zoom = viewport.zoom;
+    let canvas_w_px = doc_w as f32 * zoom;
+    let canvas_h_px = doc_h as f32 * zoom;
+    let canvas_x = (center_x + viewport.pan.x - canvas_w_px * 0.5).floor();
+    let canvas_y = (center_y + viewport.pan.y - canvas_h_px * 0.5).floor();
+    let canvas_rect = Rect::new(
+        canvas_x as i32,
+        canvas_y as i32,
+        canvas_w_px.ceil() as i32,
+        canvas_h_px.ceil() as i32,
+    );
+
+    let mx = ui.input.mouse_x as f32;
+    let my = ui.input.mouse_y as f32;
+
+    viewport.hovered_pixel = if hovered {
+        screen_to_pixel(mx, my, canvas_x, canvas_y, zoom, doc_w, doc_h)
+    } else {
+        None
+    };
+
+    if !ui.input.left_down
+        || space_down
+        || ui.modal_blocking
+        || active_tool != ToolKind::Eyedropper
+    {
+        cache.eyedropper_dragging = false;
+    }
+
+    if !space_down && !ui.modal_blocking {
+        if ui.input.left_pressed && hovered {
+            if let Some((px, py)) = screen_to_pixel(mx, my, canvas_x, canvas_y, zoom, doc_w, doc_h)
+            {
+                if active_tool == ToolKind::Eyedropper && ui.input.left_down {
+                    cache.eyedropper_dragging = true;
+                }
+                let mut guard = shared_state.lock().expect("studio state lock");
+                tool_ctrl.begin_stroke(&mut guard, active_tool, px, py);
+            }
+        } else if ui.input.left_down
+            && (tool_ctrl.is_stroke_active()
+                || (cache.eyedropper_dragging && active_tool == ToolKind::Eyedropper))
+        {
+            if hovered {
+                let (px, py) = screen_to_pixel_unclamped(mx, my, canvas_x, canvas_y, zoom);
+                let mut guard = shared_state.lock().expect("studio state lock");
+                tool_ctrl.continue_stroke(&mut guard, active_tool, px, py);
+            }
+        }
+
+        if !ui.input.left_down && tool_ctrl.is_stroke_active() {
+            let mut guard = shared_state.lock().expect("studio state lock");
+            tool_ctrl.end_stroke(&mut guard);
+        }
+    } else {
+        cache.eyedropper_dragging = false;
+        if tool_ctrl.is_stroke_active() {
+            let mut guard = shared_state.lock().expect("studio state lock");
+            tool_ctrl.end_stroke(&mut guard);
+        }
+    }
+
+    cache.sync(shared_state);
+
+    // Render workspace background
+    let prev_clip = ui.buf.clip_rect();
+    ui.buf.set_clip(avail_rect.intersect(prev_clip));
+    ui.buf.fill_rect(avail_rect, COL_WORKSPACE_BG);
+
+    // Subtle drop shadow behind canvas
+    let shadow_rect = Rect::new(
+        canvas_rect.x + 2,
+        canvas_rect.y + 2,
+        canvas_rect.w,
+        canvas_rect.h,
+    );
+    ui.buf
+        .fill_rect(shadow_rect, RgbaColor::new(14, 12, 20, 255));
+
+    // Checkerboard + nearest-neighbor integer pixel blit
+    let vis = canvas_rect.intersect(avail_rect);
+    let expected_len = (doc_w as usize).saturating_mul(doc_h as usize);
+    if !vis.is_empty() && cache.pixels.len() == expected_len {
+        let light = RgbaColor::new(192, 188, 200, 255);
+        let dark = RgbaColor::new(144, 140, 154, 255);
+        let checker_cell = if zoom >= 12.0 {
+            (zoom * 0.5).floor().max(4.0) as i32
+        } else {
+            4
+        };
+
+        for sy in vis.y..vis.bottom() {
+            let cy = ((sy as f32 - canvas_y) / zoom).floor() as i32;
+            if cy < 0 || cy >= doc_h as i32 {
+                continue;
+            }
+            let row_offset = (cy as u32 * doc_w) as usize;
+            let chk_y = (sy - canvas_rect.y) / checker_cell;
+
+            for sx in vis.x..vis.right() {
+                let cx = ((sx as f32 - canvas_x) / zoom).floor() as i32;
+                if cx < 0 || cx >= doc_w as i32 {
+                    continue;
+                }
+                let src = cache.pixels[row_offset + cx as usize];
+                if src.a == 255 {
+                    ui.buf.put_pixel(sx, sy, src);
+                } else {
+                    let chk_x = (sx - canvas_rect.x) / checker_cell;
+                    let bg = if (chk_x + chk_y) % 2 == 0 { light } else { dark };
+                    ui.buf.put_pixel(sx, sy, bg);
+                    if let Some(r) = cache.reference.get(row_offset + cx as usize) {
+                        ui.buf.put_pixel(sx, sy, *r);
+                    }
+                    if src.a > 0 {
+                        ui.buf.put_pixel(sx, sy, src);
+                    }
+                }
+            }
+        }
+    }
+
+    // Optional 1x1 pixel grid overlay
+    if viewport.show_grid && zoom >= 3.0 && !vis.is_empty() {
+        let grid_col = RgbaColor::new(30, 28, 38, 95);
+        let x_start = ((vis.x as f32 - canvas_x) / zoom)
+            .floor()
+            .clamp(0.0, doc_w as f32) as u32;
+        let x_end = ((vis.right() as f32 - canvas_x) / zoom)
+            .ceil()
+            .clamp(0.0, doc_w as f32) as u32;
+        let y_start = ((vis.y as f32 - canvas_y) / zoom)
+            .floor()
+            .clamp(0.0, doc_h as f32) as u32;
+        let y_end = ((vis.bottom() as f32 - canvas_y) / zoom)
+            .ceil()
+            .clamp(0.0, doc_h as f32) as u32;
+
+        for gx in x_start..=x_end {
+            let sx = (canvas_x + gx as f32 * zoom).floor() as i32;
+            ui.buf
+                .fill_rect(Rect::new(sx, vis.y, 1, vis.h), grid_col);
+        }
+        for gy in y_start..=y_end {
+            let sy = (canvas_y + gy as f32 * zoom).floor() as i32;
+            ui.buf
+                .fill_rect(Rect::new(vis.x, sy, vis.w, 1), grid_col);
+        }
+    }
+
+    // Crisp outer frame around canvas
+    ui.buf.stroke_rect(
+        Rect::new(
+            canvas_rect.x - 1,
+            canvas_rect.y - 1,
+            canvas_rect.w + 2,
+            canvas_rect.h + 2,
+        ),
+        COL_OUTLINE,
+    );
+
+    // Pixel hover reticle
+    if let Some((hx, hy)) = viewport.hovered_pixel {
+        let rx = (canvas_x + hx as f32 * zoom).floor() as i32;
+        let ry = (canvas_y + hy as f32 * zoom).floor() as i32;
+        let rw = ((canvas_x + (hx + 1) as f32 * zoom).floor() as i32 - rx).max(1);
+        let rh = ((canvas_y + (hy + 1) as f32 * zoom).floor() as i32 - ry).max(1);
+        let px_rect = Rect::new(rx, ry, rw, rh);
+        ui.buf.stroke_rect(px_rect, COL_ACCENT_GOLD);
+    }
+
+    ui.buf.set_clip(prev_clip);
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::canvas::StudioState;
+    use crate::ui::pixui::{InputState, PixelBuffer};
+    use crate::ui::skin::SkinAtlas;
+
+    struct TestHarness {
+        buf: PixelBuffer,
+        skin: SkinAtlas,
+        input: InputState,
+        focused_input: Option<&'static str>,
+        active_slider: Option<&'static str>,
+        shared_state: SharedStudioState,
+        tool_ctrl: ToolController,
+        viewport: CanvasViewportState,
+        cache: CanvasCache,
+        avail_rect: Rect,
+    }
+
+    impl TestHarness {
+        fn new(w: u32, h: u32) -> Self {
+            let shared_state = StudioState::new_shared();
+            {
+                let mut guard = shared_state.lock().unwrap();
+                guard.doc =
+                    crate::canvas::CanvasDocument::new_canvas(w, h, RgbaColor::TRANSPARENT)
+                        .unwrap();
+            }
+            let mut viewport = CanvasViewportState::default();
+            viewport.show_grid = false;
+            Self {
+                buf: PixelBuffer::new(240, 200),
+                skin: SkinAtlas::new(),
+                input: InputState::default(),
+                focused_input: None,
+                active_slider: None,
+                shared_state,
+                tool_ctrl: ToolController::new(),
+                viewport,
+                cache: CanvasCache::new(),
+                avail_rect: Rect::new(20, 20, 200, 160),
+            }
+        }
+
+        fn render(&mut self, tool: ToolKind) -> CanvasViewOutput {
+            let mut ui = PixUi {
+                buf: &mut self.buf,
+                skin: &self.skin,
+                input: &self.input,
+                focused_input: &mut self.focused_input,
+                active_slider: &mut self.active_slider,
+                tooltip: None,
+                modal_blocking: false,
+                start_time: Instant::now(),
+            };
+            show_canvas_view(
+                &mut ui,
+                self.avail_rect,
+                &self.shared_state,
+                &mut self.tool_ctrl,
+                tool,
+                &mut self.viewport,
+                &mut self.cache,
+            )
+        }
+
+        fn canvas_origin_and_zoom(&self) -> (f32, f32, f32) {
+            let (doc_w, doc_h) = self.cache.last_dims();
+            let zoom = self.viewport.zoom;
+            let center_x = self.avail_rect.x as f32 + self.avail_rect.w as f32 * 0.5;
+            let center_y = self.avail_rect.y as f32 + self.avail_rect.h as f32 * 0.5;
+            let canvas_x =
+                (center_x + self.viewport.pan.x - (doc_w as f32 * zoom) * 0.5).floor();
+            let canvas_y =
+                (center_y + self.viewport.pan.y - (doc_h as f32 * zoom) * 0.5).floor();
+            (canvas_x, canvas_y, zoom)
+        }
+
+        fn cell_center(&self, px: i32, py: i32) -> (i32, i32) {
+            let (cx, cy, zoom) = self.canvas_origin_and_zoom();
+            (
+                (cx + (px as f32 + 0.5) * zoom).floor() as i32,
+                (cy + (py as f32 + 0.5) * zoom).floor() as i32,
+            )
+        }
+
+        fn fb_pixel(&self, x: i32, y: i32) -> RgbaColor {
+            let idx = ((y as u32 * self.buf.width + x as u32) * 4) as usize;
+            RgbaColor::new(
+                self.buf.pixels[idx],
+                self.buf.pixels[idx + 1],
+                self.buf.pixels[idx + 2],
+                self.buf.pixels[idx + 3],
+            )
+        }
+    }
+
+    #[test]
+    fn screen_to_pixel_maps_integer_cells_and_rejects_outside() {
+        let zoom = 4.0;
+        assert_eq!(
+            screen_to_pixel(100.0, 50.0, 100.0, 50.0, zoom, 16, 16),
+            Some((0, 0))
+        );
+        assert_eq!(
+            screen_to_pixel(103.9, 53.9, 100.0, 50.0, zoom, 16, 16),
+            Some((0, 0))
+        );
+        assert_eq!(
+            screen_to_pixel(104.0, 54.0, 100.0, 50.0, zoom, 16, 16),
+            Some((1, 1))
+        );
+        assert_eq!(
+            screen_to_pixel(163.9, 113.9, 100.0, 50.0, zoom, 16, 16),
+            Some((15, 15))
+        );
+        assert_eq!(
+            screen_to_pixel(99.9, 50.0, 100.0, 50.0, zoom, 16, 16),
+            None
+        );
+        assert_eq!(
+            screen_to_pixel(164.0, 50.0, 100.0, 50.0, zoom, 16, 16),
+            None
+        );
+        assert_eq!(
+            screen_to_pixel(100.0, 114.0, 100.0, 50.0, zoom, 16, 16),
+            None
+        );
+    }
+
+    #[test]
+    fn same_frame_visual_propagation_for_pencil_eraser_and_bucket() {
+        let mut h = TestHarness::new(8, 8);
+        // Initial render to fit viewport and establish geometry
+        h.render(ToolKind::Pencil);
+
+        let red = RgbaColor::rgb(220, 40, 60);
+        let blue = RgbaColor::rgb(30, 90, 240);
+        {
+            let mut guard = h.shared_state.lock().unwrap();
+            guard.primary_color = red;
+        }
+
+        // 1. Pencil press at (2, 2) updates both StudioState and framebuffer on the same frame
+        let (sx, sy) = h.cell_center(2, 2);
+        h.input.mouse_x = sx;
+        h.input.mouse_y = sy;
+        h.input.left_pressed = true;
+        h.input.left_down = true;
+        h.render(ToolKind::Pencil);
+
+        assert_eq!(h.shared_state.lock().unwrap().doc.get_pixel(2, 2), Some(red));
+        assert_eq!(h.fb_pixel(sx, sy), red);
+
+        // Drag pencil to (4, 2) on next frame
+        h.input.left_pressed = false;
+        let (sx2, sy2) = h.cell_center(4, 2);
+        h.input.mouse_x = sx2;
+        h.input.mouse_y = sy2;
+        h.render(ToolKind::Pencil);
+
+        let (sx_mid, sy_mid) = h.cell_center(3, 2);
+        assert_eq!(h.fb_pixel(sx_mid, sy_mid), red);
+        assert_eq!(h.fb_pixel(sx2, sy2), red);
+
+        // Release
+        h.input.left_down = false;
+        h.render(ToolKind::Pencil);
+        assert!(!h.tool_ctrl.is_stroke_active());
+
+        // 2. Eraser press on (3, 2) restores checkerboard visually on the same frame
+        h.input.mouse_x = sx_mid;
+        h.input.mouse_y = sy_mid;
+        h.input.left_pressed = true;
+        h.input.left_down = true;
+        h.render(ToolKind::Eraser);
+
+        assert_eq!(
+            h.shared_state.lock().unwrap().doc.get_pixel(3, 2),
+            Some(RgbaColor::TRANSPARENT)
+        );
+        let erased_px = h.fb_pixel(sx_mid, sy_mid);
+        assert_ne!(erased_px, red);
+        assert!(
+            erased_px == RgbaColor::new(192, 188, 200, 255)
+                || erased_px == RgbaColor::new(144, 140, 154, 255)
+        );
+
+        h.input.left_pressed = false;
+        h.input.left_down = false;
+        h.render(ToolKind::Eraser);
+
+        // 3. BucketFill at (0, 0) propagates visually on the same frame
+        {
+            let mut guard = h.shared_state.lock().unwrap();
+            guard.primary_color = blue;
+        }
+        let (bx, by) = h.cell_center(0, 0);
+        h.input.mouse_x = bx;
+        h.input.mouse_y = by;
+        h.input.left_pressed = true;
+        h.input.left_down = false;
+        h.render(ToolKind::BucketFill);
+
+        assert_eq!(h.shared_state.lock().unwrap().doc.get_pixel(0, 0), Some(blue));
+        assert_eq!(h.fb_pixel(bx, by), blue);
+        let (bx2, by2) = h.cell_center(7, 7);
+        assert_eq!(h.fb_pixel(bx2, by2), blue);
+    }
+
+    #[test]
+    fn same_frame_press_and_release_tap_commits_undoable_history() {
+        let mut h = TestHarness::new(8, 8);
+        h.render(ToolKind::Pencil);
+
+        let green = RgbaColor::rgb(40, 210, 90);
+        {
+            let mut guard = h.shared_state.lock().unwrap();
+            guard.primary_color = green;
+        }
+
+        let (sx, sy) = h.cell_center(1, 1);
+        h.input.mouse_x = sx;
+        h.input.mouse_y = sy;
+        // Both pressed and released before a single frame renders
+        h.input.left_pressed = true;
+        h.input.left_down = false;
+        h.input.left_released = true;
+        h.render(ToolKind::Pencil);
+
+        assert_eq!(h.fb_pixel(sx, sy), green);
+        assert!(!h.tool_ctrl.is_stroke_active());
+
+        let mut guard = h.shared_state.lock().unwrap();
+        assert_eq!(guard.doc.get_pixel(1, 1), Some(green));
+        assert!(guard.history.can_undo());
+        assert!(guard.undo());
+        assert_eq!(guard.doc.get_pixel(1, 1), Some(RgbaColor::TRANSPARENT));
+    }
+
+    #[test]
+    fn eyedropper_click_and_drag_and_outside_drag_rejection() {
+        let mut h = TestHarness::new(8, 8);
+        let c1 = RgbaColor::rgb(250, 100, 20);
+        let c2 = RgbaColor::rgb(20, 180, 240);
+        let initial = RgbaColor::rgb(10, 10, 10);
+        {
+            let mut guard = h.shared_state.lock().unwrap();
+            guard.primary_color = initial;
+            guard.doc.set_pixel(1, 1, c1);
+            guard.doc.set_pixel(2, 1, c2);
+        }
+        h.render(ToolKind::Eyedropper);
+
+        // Press on (1, 1) -> samples c1
+        let (x1, y1) = h.cell_center(1, 1);
+        h.input.mouse_x = x1;
+        h.input.mouse_y = y1;
+        h.input.left_pressed = true;
+        h.input.left_down = true;
+        h.render(ToolKind::Eyedropper);
+        assert_eq!(h.shared_state.lock().unwrap().primary_color, c1);
+
+        // Drag to (2, 1) -> samples c2
+        h.input.left_pressed = false;
+        let (x2, y2) = h.cell_center(2, 1);
+        h.input.mouse_x = x2;
+        h.input.mouse_y = y2;
+        h.render(ToolKind::Eyedropper);
+        assert_eq!(h.shared_state.lock().unwrap().primary_color, c2);
+
+        // Release
+        h.input.left_down = false;
+        h.render(ToolKind::Eyedropper);
+
+        // Press outside avail_rect (panel area) then drag onto (1, 1) -> must NOT sample
+        h.input.mouse_x = 5;
+        h.input.mouse_y = 5;
+        h.input.left_pressed = true;
+        h.input.left_down = true;
+        h.render(ToolKind::Eyedropper);
+
+        h.input.left_pressed = false;
+        h.input.mouse_x = x1;
+        h.input.mouse_y = y1;
+        h.render(ToolKind::Eyedropper);
+        assert_eq!(h.shared_state.lock().unwrap().primary_color, c2);
+
+        h.input.left_down = false;
+        h.render(ToolKind::Eyedropper);
+
+        // Press inside avail_rect but outside canvas pixels, then drag onto (1, 1) -> must NOT sample
+        h.input.mouse_x = h.avail_rect.x + 1;
+        h.input.mouse_y = h.avail_rect.y + 1;
+        h.input.left_pressed = true;
+        h.input.left_down = true;
+        h.render(ToolKind::Eyedropper);
+
+        h.input.left_pressed = false;
+        h.input.mouse_x = x1;
+        h.input.mouse_y = y1;
+        h.render(ToolKind::Eyedropper);
+        assert_eq!(h.shared_state.lock().unwrap().primary_color, c2);
+    }
+
+    #[test]
+    fn dimension_change_triggers_reset_view_and_fit() {
+        let mut h = TestHarness::new(16, 16);
+        h.render(ToolKind::Pencil);
+        let zoom_16 = h.viewport.zoom;
+
+        // Mutate pan and zoom away from fitted view
+        h.viewport.pan = Vec2::new(45.0, -30.0);
+        h.viewport.zoom = 1.0;
+        h.viewport.needs_fit = false;
+
+        // Resize document to 4x4
+        {
+            let mut guard = h.shared_state.lock().unwrap();
+            guard
+                .apply_create_canvas(4, 4, RgbaColor::TRANSPARENT, false)
+                .unwrap();
+        }
+        h.render(ToolKind::Pencil);
+
+        assert_eq!(h.viewport.pan.x, 0.0);
+        assert_eq!(h.viewport.pan.y, 0.0);
+        assert!(!h.viewport.needs_fit);
+        assert!(h.viewport.zoom > zoom_16);
+        assert_eq!(h.cache.last_dims(), (4, 4));
+    }
+
+    #[test]
+    fn semi_transparent_pixel_blends_over_checkerboard() {
+        let mut h = TestHarness::new(4, 4);
+        let semi = RgbaColor::new(200, 40, 80, 128);
+        {
+            let mut guard = h.shared_state.lock().unwrap();
+            guard.doc.set_pixel(0, 0, semi);
+        }
+        h.render(ToolKind::Pencil);
+
+        let (cx, cy, _) = h.canvas_origin_and_zoom();
+        // Top-left subpixel of cell (0, 0) sits on light checkerboard (192, 188, 200)
+        let got = h.fb_pixel(cx as i32 + 1, cy as i32 + 1);
+        let a = 128u32;
+        let inv = 255 - a;
+        let expected = RgbaColor::new(
+            ((200 * a + 192 * inv) / 255) as u8,
+            ((40 * a + 188 * inv) / 255) as u8,
+            ((80 * a + 200 * inv) / 255) as u8,
+            255,
+        );
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn grid_and_reticle_render_when_enabled() {
+        let mut h = TestHarness::new(4, 4);
+        {
+            let mut guard = h.shared_state.lock().unwrap();
+            guard.doc.fill_rect(0, 0, 4, 4, RgbaColor::WHITE);
+        }
+        h.viewport.show_grid = true;
+        // Hover pixel (1, 1)
+        h.render(ToolKind::Pencil);
+        let (hx, hy) = h.cell_center(1, 1);
+        h.input.mouse_x = hx;
+        h.input.mouse_y = hy;
+        h.render(ToolKind::Pencil);
+
+        assert_eq!(h.viewport.hovered_pixel, Some((1, 1)));
+
+        let (cx, cy, zoom) = h.canvas_origin_and_zoom();
+        // Reticle border at top-left of cell (1, 1) should be COL_ACCENT_GOLD
+        let rx = (cx + 1.0 * zoom).floor() as i32;
+        let ry = (cy + 1.0 * zoom).floor() as i32;
+        assert_eq!(h.fb_pixel(rx, ry), COL_ACCENT_GOLD);
+
+        // Grid line at x = cell 3 boundary in row 0 (away from reticle) should be darkened from WHITE
+        let gx = (cx + 3.0 * zoom).floor() as i32;
+        let gy = (cy + 0.5 * zoom).floor() as i32;
+        assert_ne!(h.fb_pixel(gx, gy), RgbaColor::WHITE);
+
+        // Disable grid and verify cell 3 boundary is pure WHITE
+        h.viewport.show_grid = false;
+        h.render(ToolKind::Pencil);
+        assert_eq!(h.fb_pixel(gx, gy), RgbaColor::WHITE);
+    }
+}

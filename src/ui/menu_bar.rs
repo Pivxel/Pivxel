@@ -1,0 +1,260 @@
+//! Top menu bar with drop-down menus.
+
+use super::font::{measure_text, GLYPH_H};
+use super::pixui::{PixUi, Rect};
+use super::skin::{
+    COL_ACCENT_GOLD, COL_BTN_DISABLED_TEXT, COL_OUTLINE, COL_PANEL_FACE, COL_PANEL_HI, COL_PANEL_SH,
+    COL_TEXT, COL_TEXT_DARK, COL_TEXT_DIM, COL_TITLEBAR_BG,
+};
+use super::pixui::SimpleKey;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    NewSprite,
+    Open,
+    Save,
+    SaveAs,
+    Export,
+    ShowHome,
+    Exit,
+    Undo,
+    Redo,
+    ResizeCanvas,
+    LoadReference,
+    ClearReference,
+    NewLayer,
+    DeleteLayer,
+    FlipLayerH,
+    FlipLayerV,
+    AddFrame,
+    DuplicateFrame,
+    DeleteFrame,
+    PlayPause,
+    ToggleGrid,
+    ZoomIn,
+    ZoomOut,
+    FitView,
+    ToggleUiScale,
+}
+
+/// What's currently possible, so menu items can grey out.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MenuContext {
+    pub editor: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub has_reference: bool,
+    pub many_layers: bool,
+    pub many_frames: bool,
+    pub playing: bool,
+    pub grid: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MenuState {
+    pub open: Option<usize>,
+}
+
+impl MenuState {
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
+struct Item {
+    label: &'static str,
+    shortcut: &'static str,
+    action: MenuAction,
+    enabled: bool,
+    checked: Option<bool>,
+}
+
+enum Entry {
+    Item(Item),
+    Sep,
+}
+
+fn item(label: &'static str, shortcut: &'static str, action: MenuAction, enabled: bool) -> Entry {
+    Entry::Item(Item { label, shortcut, action, enabled, checked: None })
+}
+
+fn check(label: &'static str, shortcut: &'static str, action: MenuAction, enabled: bool, on: bool) -> Entry {
+    Entry::Item(Item { label, shortcut, action, enabled, checked: Some(on) })
+}
+
+fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
+    use MenuAction::*;
+    let e = c.editor;
+    vec![
+        (
+            "File",
+            vec![
+                item("New Sprite...", "Ctrl+N", NewSprite, true),
+                item("Open...", "Ctrl+O", Open, true),
+                Entry::Sep,
+                item("Save", "Ctrl+S", Save, e),
+                item("Save As...", "Ctrl+Shift+S", SaveAs, e),
+                item("Export PNG...", "Ctrl+E", Export, e),
+                Entry::Sep,
+                item("Home", "", ShowHome, true),
+                item("Exit", "", Exit, true),
+            ],
+        ),
+        (
+            "Edit",
+            vec![
+                item("Undo", "Ctrl+Z", Undo, e && c.can_undo),
+                item("Redo", "Ctrl+Y", Redo, e && c.can_redo),
+            ],
+        ),
+        (
+            "Sprite",
+            vec![
+                item("Canvas Size...", "", ResizeCanvas, e),
+                Entry::Sep,
+                item("Load Reference...", "", LoadReference, e),
+                item("Clear Reference", "", ClearReference, e && c.has_reference),
+            ],
+        ),
+        (
+            "Layer",
+            vec![
+                item("New Layer", "", NewLayer, e),
+                item("Delete Layer", "", DeleteLayer, e && c.many_layers),
+                Entry::Sep,
+                item("Flip Horizontal", "", FlipLayerH, e),
+                item("Flip Vertical", "", FlipLayerV, e),
+            ],
+        ),
+        (
+            "Frame",
+            vec![
+                item("New Frame", "", AddFrame, e),
+                item("Duplicate Frame", "", DuplicateFrame, e),
+                item("Delete Frame", "", DeleteFrame, e && c.many_frames),
+                Entry::Sep,
+                check("Play Animation", "Space", PlayPause, e, c.playing),
+            ],
+        ),
+        (
+            "View",
+            vec![
+                check("Pixel Grid", "", ToggleGrid, e, c.grid),
+                item("Zoom In", "", ZoomIn, e),
+                item("Zoom Out", "", ZoomOut, e),
+                item("Fit to Window", "", FitView, e),
+                Entry::Sep,
+                item("Toggle UI Scale", "", ToggleUiScale, true),
+            ],
+        ),
+    ]
+}
+
+const ITEM_H: i32 = 12;
+
+/// Draw the bar (and any open menu). Call after everything else so the
+/// drop-down sits on top; while a menu is open the rest of the UI should be
+/// drawn with `modal_blocking = true`.
+pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &MenuContext) -> Option<MenuAction> {
+    let menus = menus(ctx);
+    ui.buf.fill_rect(rect, COL_PANEL_FACE);
+    ui.buf.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1), COL_PANEL_HI);
+    ui.buf.fill_rect(Rect::new(rect.x, rect.bottom() - 1, rect.w, 1), COL_OUTLINE);
+
+    let mut headers = Vec::new();
+    let mut x = rect.x + 3;
+    for (title, _) in &menus {
+        let w = measure_text(title) + 10;
+        headers.push(Rect::new(x, rect.y + 1, w, rect.h - 2));
+        x += w;
+    }
+
+    let mut action = None;
+    let mut clicked_header = false;
+    for (i, h) in headers.iter().enumerate() {
+        let hov = ui.hovered(*h);
+        if hov && ui.input.left_pressed {
+            st.open = if st.open == Some(i) { None } else { Some(i) };
+            clicked_header = true;
+        } else if hov && st.open.is_some() {
+            st.open = Some(i);
+        }
+        let open = st.open == Some(i);
+        if open {
+            ui.buf.fill_rect(*h, COL_ACCENT_GOLD);
+        } else if hov {
+            ui.buf.fill_rect(*h, COL_PANEL_HI);
+        }
+        let col = if open { COL_TEXT_DARK } else { COL_TEXT };
+        ui.buf.draw_text(h.x + 5, h.y + (h.h - GLYPH_H) / 2, menus[i].0, col);
+    }
+
+    if let Some(i) = st.open {
+        let entries = &menus[i].1;
+        let label_w = entries
+            .iter()
+            .filter_map(|e| if let Entry::Item(it) = e { Some(measure_text(it.label)) } else { None })
+            .max()
+            .unwrap_or(40);
+        let key_w = entries
+            .iter()
+            .filter_map(|e| if let Entry::Item(it) = e { Some(measure_text(it.shortcut)) } else { None })
+            .max()
+            .unwrap_or(0);
+        let w = 14 + label_w + 16 + key_w + 8;
+        let h: i32 = entries.iter().map(|e| if matches!(e, Entry::Sep) { 5 } else { ITEM_H }).sum::<i32>() + 4;
+        let drop = Rect::new(headers[i].x, rect.bottom(), w, h);
+
+        ui.buf.fill_rect(Rect::new(drop.x + 2, drop.y + 2, drop.w, drop.h), RgbaShadow::COLOR);
+        ui.buf.fill_rect(drop, COL_PANEL_FACE);
+        ui.buf.stroke_rect(drop, COL_OUTLINE);
+        ui.buf.fill_rect(Rect::new(drop.x + 1, drop.y + 1, drop.w - 2, 1), COL_PANEL_HI);
+
+        let mut y = drop.y + 2;
+        for e in entries {
+            match e {
+                Entry::Sep => {
+                    ui.buf.fill_rect(Rect::new(drop.x + 4, y + 2, drop.w - 8, 1), COL_PANEL_SH);
+                    y += 5;
+                }
+                Entry::Item(it) => {
+                    let r = Rect::new(drop.x + 2, y, drop.w - 4, ITEM_H);
+                    let hov = it.enabled && ui.hovered(r);
+                    if hov {
+                        ui.buf.fill_rect(r, COL_TITLEBAR_BG);
+                        if ui.input.left_pressed {
+                            action = Some(it.action);
+                        }
+                    }
+                    let (col, dim) = if !it.enabled {
+                        (COL_BTN_DISABLED_TEXT, COL_BTN_DISABLED_TEXT)
+                    } else {
+                        (COL_TEXT, if hov { COL_TEXT } else { COL_TEXT_DIM })
+                    };
+                    let ty = y + (ITEM_H - GLYPH_H) / 2;
+                    if it.checked == Some(true) {
+                        ui.buf.fill_rect(Rect::new(r.x + 3, ty + 2, 4, 4), COL_ACCENT_GOLD);
+                    }
+                    ui.buf.draw_text(r.x + 12, ty, it.label, col);
+                    if !it.shortcut.is_empty() {
+                        ui.buf.draw_text(r.right() - 4 - measure_text(it.shortcut), ty, it.shortcut, dim);
+                    }
+                    y += ITEM_H;
+                }
+            }
+        }
+
+        let close = action.is_some()
+            || ui.input.key_pressed(SimpleKey::Escape)
+            || (ui.input.left_pressed && !clicked_header && !drop.contains(ui.input.mouse_x, ui.input.mouse_y));
+        if close {
+            st.open = None;
+        }
+    }
+    action
+}
+
+struct RgbaShadow;
+impl RgbaShadow {
+    const COLOR: crate::canvas::RgbaColor = crate::canvas::RgbaColor::new(10, 8, 14, 150);
+}

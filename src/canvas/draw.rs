@@ -1,0 +1,381 @@
+//! Higher-level drawing operations on the active frame's active layer.
+//! Every function returns the number of pixels it changed so callers can
+//! skip pushing empty undo steps.
+
+use std::collections::HashMap;
+
+use super::document::CanvasDocument;
+use super::palette::RgbaColor;
+use super::tools::bresenham_line;
+
+fn put(doc: &mut CanvasDocument, x: i32, y: i32, c: RgbaColor) -> u32 {
+    let c = doc.constrain(c);
+    match doc.get_pixel(x, y) {
+        Some(old) if old != c => {
+            doc.set_pixel(x, y, c);
+            1
+        }
+        _ => 0,
+    }
+}
+
+pub fn line(doc: &mut CanvasDocument, x0: i32, y0: i32, x1: i32, y1: i32, c: RgbaColor) -> u32 {
+    bresenham_line(x0, y0, x1, y1)
+        .into_iter()
+        .map(|(x, y)| put(doc, x, y, c))
+        .sum()
+}
+
+/// Connected polyline through `points`; `closed` joins last back to first.
+pub fn polyline(doc: &mut CanvasDocument, points: &[(i32, i32)], closed: bool, c: RgbaColor) -> u32 {
+    let mut n = 0;
+    for w in points.windows(2) {
+        n += line(doc, w[0].0, w[0].1, w[1].0, w[1].1, c);
+    }
+    if closed && points.len() > 2 {
+        let (a, b) = (points[points.len() - 1], points[0]);
+        n += line(doc, a.0, a.1, b.0, b.1, c);
+    }
+    if points.len() == 1 {
+        n += put(doc, points[0].0, points[0].1, c);
+    }
+    n
+}
+
+pub fn rect_outline(doc: &mut CanvasDocument, x: i32, y: i32, w: i32, h: i32, c: RgbaColor) -> u32 {
+    if w <= 0 || h <= 0 {
+        return 0;
+    }
+    let (x1, y1) = (x + w - 1, y + h - 1);
+    let mut n = 0;
+    for px in x..=x1 {
+        n += put(doc, px, y, c);
+        n += put(doc, px, y1, c);
+    }
+    for py in y..=y1 {
+        n += put(doc, x, py, c);
+        n += put(doc, x1, py, c);
+    }
+    n
+}
+
+/// Ellipse inscribed in the box [x, x+w) x [y, y+h). Produces clean
+/// single-pixel outlines (no doubled corners) and exact fills.
+pub fn ellipse(doc: &mut CanvasDocument, x: i32, y: i32, w: i32, h: i32, filled: bool, c: RgbaColor) -> u32 {
+    if w <= 0 || h <= 0 {
+        return 0;
+    }
+    let inside = |px: i32, py: i32| -> bool {
+        let rx = w as f64 / 2.0;
+        let ry = h as f64 / 2.0;
+        let dx = (px as f64 + 0.5 - (x as f64 + rx)) / rx;
+        let dy = (py as f64 + 0.5 - (y as f64 + ry)) / ry;
+        dx * dx + dy * dy <= 1.0
+    };
+    let mut n = 0;
+    for py in y..y + h {
+        for px in x..x + w {
+            if !inside(px, py) {
+                continue;
+            }
+            // Outline = inside pixels with a 4-neighbour outside the shape.
+            let edge = !inside(px - 1, py) || !inside(px + 1, py) || !inside(px, py - 1) || !inside(px, py + 1);
+            if filled || edge {
+                n += put(doc, px, py, c);
+            }
+        }
+    }
+    n
+}
+
+/// Paint from rows of characters. `legend` maps a char to a color; chars not
+/// in the legend (and ' ' / '.') are skipped so existing pixels show through.
+pub fn draw_map(
+    doc: &mut CanvasDocument,
+    x: i32,
+    y: i32,
+    rows: &[String],
+    legend: &HashMap<char, RgbaColor>,
+) -> (u32, Vec<char>) {
+    let mut n = 0;
+    let mut unknown = Vec::new();
+    for (ry, row) in rows.iter().enumerate() {
+        for (rx, ch) in row.chars().enumerate() {
+            match legend.get(&ch) {
+                Some(&c) => n += put(doc, x + rx as i32, y + ry as i32, c),
+                None => {
+                    if ch != '.' && ch != ' ' && !unknown.contains(&ch) {
+                        unknown.push(ch);
+                    }
+                }
+            }
+        }
+    }
+    (n, unknown)
+}
+
+/// Mirror one half of the active layer onto the other.
+/// axis "x": left half copied to right (or right to left if `reverse`).
+/// axis "y": top half copied to bottom (or bottom to top if `reverse`).
+/// `center` is the mirror line in doubled coordinates is avoided: the line sits
+/// between columns (center-1, center) when `center` is given, else canvas middle.
+pub fn mirror(doc: &mut CanvasDocument, axis: &str, reverse: bool, center: Option<i32>) -> Result<u32, String> {
+    let w = doc.width as i32;
+    let h = doc.height as i32;
+    let horizontal = match axis {
+        "x" | "horizontal" | "left_right" => true,
+        "y" | "vertical" | "top_bottom" => false,
+        other => return Err(format!("Unknown mirror axis '{}', use 'x' or 'y'", other)),
+    };
+    // Mirror line: pixel p maps to (2*c - 1 - p), c = split position.
+    let span = if horizontal { w } else { h };
+    let c = center.unwrap_or((span + 1) / 2).clamp(0, span);
+    let odd_center = center.is_none() && span % 2 == 1;
+    let mut n = 0;
+    let src_pixels = doc.active_layer_ref().pixels.clone();
+    let get = |x: i32, y: i32| src_pixels[(y * w + x) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let p = if horizontal { x } else { y };
+            // For an odd canvas with default center the middle row/col maps to itself.
+            let mirror_p = if odd_center { span - 1 - p } else { 2 * c - 1 - p };
+            let is_dest = if reverse { p < mirror_p } else { p > mirror_p };
+            if !is_dest || mirror_p < 0 || mirror_p >= span {
+                continue;
+            }
+            let (sx, sy) = if horizontal { (mirror_p, y) } else { (x, mirror_p) };
+            n += put(doc, x, y, get(sx, sy));
+        }
+    }
+    Ok(n)
+}
+
+pub fn flip(doc: &mut CanvasDocument, axis: &str) -> Result<u32, String> {
+    let w = doc.width as i32;
+    let h = doc.height as i32;
+    let src = doc.active_layer_ref().pixels.clone();
+    let horizontal = match axis {
+        "x" | "horizontal" => true,
+        "y" | "vertical" => false,
+        other => return Err(format!("Unknown flip axis '{}', use 'x' or 'y'", other)),
+    };
+    let mut n = 0;
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = if horizontal { (w - 1 - x, y) } else { (x, h - 1 - y) };
+            n += put(doc, x, y, src[(sy * w + sx) as usize]);
+        }
+    }
+    Ok(n)
+}
+
+/// Move layer contents by (dx, dy). `wrap` wraps around edges; otherwise
+/// vacated pixels become transparent.
+pub fn shift(doc: &mut CanvasDocument, dx: i32, dy: i32, wrap: bool) -> u32 {
+    let w = doc.width as i32;
+    let h = doc.height as i32;
+    let src = doc.active_layer_ref().pixels.clone();
+    let mut n = 0;
+    for y in 0..h {
+        for x in 0..w {
+            let (mut sx, mut sy) = (x - dx, y - dy);
+            if wrap {
+                sx = sx.rem_euclid(w);
+                sy = sy.rem_euclid(h);
+            }
+            let c = if sx >= 0 && sy >= 0 && sx < w && sy < h {
+                src[(sy * w + sx) as usize]
+            } else {
+                RgbaColor::TRANSPARENT
+            };
+            n += put(doc, x, y, c);
+        }
+    }
+    n
+}
+
+/// Add a 1px outline around every opaque shape on the active layer.
+/// `outside` draws on transparent pixels touching the shape; otherwise the
+/// shape's own edge pixels are recolored. `diagonal` uses 8-neighbourhood.
+pub fn outline(doc: &mut CanvasDocument, c: RgbaColor, outside: bool, diagonal: bool) -> u32 {
+    let w = doc.width as i32;
+    let h = doc.height as i32;
+    let src = doc.active_layer_ref().pixels.clone();
+    let solid = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && src[(y * w + x) as usize].a > 0;
+    let ortho = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+    let diag = [(-1, -1), (1, -1), (-1, 1), (1, 1)];
+    let mut n = 0;
+    for y in 0..h {
+        for x in 0..w {
+            let me = solid(x, y);
+            if me == outside {
+                continue;
+            }
+            let mut hit = ortho.iter().any(|(ox, oy)| solid(x + ox, y + oy) != me);
+            if !hit && diagonal {
+                hit = diag.iter().any(|(ox, oy)| solid(x + ox, y + oy) != me);
+            }
+            if hit {
+                n += put(doc, x, y, c);
+            }
+        }
+    }
+    n
+}
+
+/// Recolor every pixel exactly matching `from`. `all_frames` applies to the
+/// same layer in every frame.
+pub fn replace_color(doc: &mut CanvasDocument, from: RgbaColor, to: RgbaColor, all_frames: bool) -> u32 {
+    let to = doc.constrain(to);
+    let layer = doc.active_layer;
+    let frames: Vec<usize> = if all_frames {
+        (0..doc.frames.len()).collect()
+    } else {
+        vec![doc.active_frame]
+    };
+    let mut n = 0;
+    for f in frames {
+        for p in doc.frames[f].layers[layer].pixels.iter_mut() {
+            if *p == from && from != to {
+                *p = to;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+fn rgb_to_hsl(c: RgbaColor) -> (f64, f64, f64) {
+    let r = c.r as f64 / 255.0;
+    let g = c.g as f64 / 255.0;
+    let b = c.b as f64 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < 1e-9 {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } * 60.0;
+    (h, s, l)
+}
+
+fn hsl_to_rgb(h: f64, s: f64, l: f64, a: u8) -> RgbaColor {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = h.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let to8 = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    RgbaColor::new(to8(r), to8(g), to8(b), a)
+}
+
+/// Pixel-art style ramp around `base`: darker steps shift hue toward
+/// blue/purple and gain saturation, lighter steps shift toward yellow and
+/// desaturate. Returns `steps` colors ordered dark -> light with `base` in
+/// the middle (or as close as possible).
+pub fn color_ramp(base: RgbaColor, steps: u32, hue_shift: f64, contrast: f64) -> Vec<RgbaColor> {
+    let steps = steps.clamp(2, 16) as i32;
+    let (h, s, l) = rgb_to_hsl(base);
+    let mid = (steps - 1) / 2;
+    (0..steps)
+        .map(|i| {
+            if i == mid {
+                return base;
+            }
+            let t = (i - mid) as f64 / (steps - 1).max(1) as f64; // -0.5..0.5
+            // Shadows rotate toward 240 (blue), highlights toward 60 (yellow).
+            let target = if t < 0.0 { 240.0 } else { 60.0 };
+            let mut dh = (target - h).rem_euclid(360.0);
+            if dh > 180.0 {
+                dh -= 360.0;
+            }
+            let nh = h + dh.signum() * (hue_shift * t.abs() * 2.0).min(dh.abs());
+            let nl = (l + t * contrast).clamp(0.03, 0.97);
+            let ns = if t < 0.0 {
+                (s + t.abs() * 0.15).min(1.0)
+            } else {
+                (s - t * 0.25).max(0.0)
+            };
+            hsl_to_rgb(nh, ns, nl, base.a)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(w: u32, h: u32) -> CanvasDocument {
+        CanvasDocument::new_canvas(w, h, RgbaColor::TRANSPARENT).unwrap()
+    }
+
+    #[test]
+    fn ellipse_outline_is_single_pixel_and_symmetric() {
+        let mut d = doc(9, 9);
+        let k = RgbaColor::BLACK;
+        assert!(ellipse(&mut d, 0, 0, 9, 9, false, k) > 0);
+        for y in 0..9 {
+            for x in 0..9 {
+                assert_eq!(d.get_pixel(x, y), d.get_pixel(8 - x, y));
+                assert_eq!(d.get_pixel(x, y), d.get_pixel(x, 8 - y));
+            }
+        }
+        assert_eq!(d.get_pixel(4, 4), Some(RgbaColor::TRANSPARENT));
+    }
+
+    #[test]
+    fn mirror_copies_left_to_right() {
+        let mut d = doc(4, 1);
+        let r = RgbaColor::rgb(255, 0, 0);
+        d.set_pixel(0, 0, r);
+        mirror(&mut d, "x", false, None).unwrap();
+        assert_eq!(d.get_pixel(3, 0), Some(r));
+        let mut d = doc(5, 1);
+        d.set_pixel(1, 0, r);
+        mirror(&mut d, "x", false, None).unwrap();
+        assert_eq!(d.get_pixel(3, 0), Some(r));
+    }
+
+    #[test]
+    fn outline_and_replace() {
+        let mut d = doc(5, 5);
+        let r = RgbaColor::rgb(255, 0, 0);
+        d.set_pixel(2, 2, r);
+        assert_eq!(outline(&mut d, RgbaColor::BLACK, true, false), 4);
+        assert_eq!(replace_color(&mut d, RgbaColor::BLACK, r, false), 4);
+    }
+
+    #[test]
+    fn draw_map_reports_unknown_chars() {
+        let mut d = doc(3, 2);
+        let mut legend = HashMap::new();
+        legend.insert('k', RgbaColor::BLACK);
+        let (n, unknown) = draw_map(&mut d, 0, 0, &["k.k".into(), "kzk".into()], &legend);
+        assert_eq!(n, 4);
+        assert_eq!(unknown, vec!['z']);
+    }
+
+    #[test]
+    fn ramp_keeps_base_and_orders_dark_to_light() {
+        let base = RgbaColor::rgb(200, 60, 60);
+        let ramp = color_ramp(base, 5, 20.0, 0.6);
+        assert_eq!(ramp[2], base);
+        let lum = |c: &RgbaColor| c.r as u32 + c.g as u32 + c.b as u32;
+        assert!(ramp.windows(2).all(|w| lum(&w[0]) <= lum(&w[1])));
+    }
+}
