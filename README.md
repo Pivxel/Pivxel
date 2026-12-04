@@ -1,10 +1,24 @@
 # Pivxel
 
+**Aseprite for Claude.** Pivxel is a pixel-art studio where Claude draws *real*, grid-exact pixel art over MCP, live in a desktop editor you can also draw in yourself.
+
 ![Pivxel editor with a frog sprite drawn by Claude over MCP](ExampleAssets/editor.png)
 
-**Pivxel** is an open-source pixel-art studio and game-asset creation desktop application written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI), featuring a built-in **Model Context Protocol (MCP)** server compatible with **Google Antigravity** and **Claude**.
+<sub>The frog above was drawn by Claude through Pivxel's MCP tools: 32×32, 12 colors, every pixel placed on the grid.</sub>
 
-AI assistants can inspect and draw directly on a crisp, true-integer pixel canvas in real time—with **no Anthropic API key required** (requests run through your MCP client's standard connection). **Claude Free tier is supported via MCP**, and a **Pro plan is recommended for multi-pass sprite generation**.
+## Real pixel art, not "pixel-art style"
+
+AI image generators paint pictures that only *look* like pixel art. Up close the "pixels" are different sizes, edges are blurred, there are hundreds of near-identical colors, and nothing lines up with a grid, so you can't drop it into a game.
+
+Pivxel gives Claude an actual pixel canvas instead:
+
+- **Exact pixels:** every pixel is placed on an integer grid (1×1 up to 512×512), with no anti-aliasing or smearing.
+- **Limited palettes:** sprites use a small, deliberate set of colors, like hand-made game art.
+- **Claude can see its work:** `preview` returns the canvas scaled up with a grid and coordinate rulers, so Claude draws, looks, fixes and looks again.
+- **Cleanup like an artist:** `lint` finds stray pixels, doubled corners in outlines and near-duplicate colors.
+- **Game-ready output:** export lossless PNGs or sprite sheets at 1×, 2×, 4× or 8×, ready for any engine or for further editing in other pixel tools.
+
+Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It uses your existing Claude app over MCP, so no API key is needed.
 
 ---
 
@@ -55,94 +69,50 @@ When running in GUI mode, Pivxel also exposes `GET /health` on `http://127.0.0.1
 
 ---
 
-## Connecting AI Assistants via MCP
+## Connecting Claude
 
-No Anthropic API key is needed. Start the Pivxel desktop app first (`pivxel` or `cargo run`) whenever you want live visual preview on the canvas.
+Start the Pivxel window first (`pivxel` or `cargo run`), then connect Claude to it. Every tool call shows up live on your canvas.
 
-### Google Antigravity (`mcp_config.json`)
+### Claude Code
 
-You can connect Google Antigravity either directly over HTTP/SSE to the running Pivxel GUI or via `--mcp-bridge` over stdio.
-
-#### Option A: Direct HTTP / SSE (`serverUrl`)
-
-Add to your Antigravity `mcp_config.json` while Pivxel is running (default port `3847`):
-
-```json
-{
-  "mcpServers": {
-    "pivxel": {
-      "serverUrl": "http://127.0.0.1:3847/mcp"
-    }
-  }
-}
+```bash
+claude mcp add --scope user pivxel -- C:/path/to/Pivxel/target/release/pivxel.exe --mcp-bridge
 ```
 
-If your client uses legacy HTTP+SSE transport instead of Streamable HTTP, point `serverUrl` to `/sse`:
-
-```json
-{
-  "mcpServers": {
-    "pivxel": {
-      "serverUrl": "http://127.0.0.1:3847/sse"
-    }
-  }
-}
-```
-
-#### Option B: `--mcp-bridge` (Stdio Bridge to Open Pivxel Window)
-
-Use `--mcp-bridge` if you prefer a stdio MCP command that attaches cleanly to your already-open Pivxel window without launching duplicate GUI instances (replace the path with your built `pivxel` / `pivxel.exe` binary):
-
-```json
-{
-  "mcpServers": {
-    "pivxel": {
-      "command": "C:/path/to/Pivxel/target/release/pivxel.exe",
-      "args": ["--mcp-bridge"]
-    }
-  }
-}
-```
-
-*(On macOS/Linux, use `"/path/to/Pivxel/target/release/pivxel"`.)*
-
----
+Restart Claude Code after adding it, and make sure the Pivxel window is open before Claude Code starts.
 
 ### Claude Desktop (`claude_desktop_config.json`)
 
-#### Option A: Live GUI Preview with `--mcp-bridge` (Recommended)
-
-Launch the Pivxel desktop window first, then configure `claude_desktop_config.json` to connect via `--mcp-bridge` so every MCP tool call updates your live canvas immediately:
-
 ```json
 {
   "mcpServers": {
     "pivxel": {
-      "command": "C:\\path\\to\\Pivxel\\target\\release\\pivxel.exe",
+      "command": "C:\path\to\Pivxel\target\release\pivxel.exe",
       "args": ["--mcp-bridge"]
     }
   }
 }
 ```
 
+*(On macOS/Linux, use `/path/to/Pivxel/target/release/pivxel`.)*
+
 If you launched Pivxel on a custom port (e.g. `pivxel --mcp-port 4000`), pass `["--mcp-bridge", "--mcp-port", "4000"]` (or `["--mcp-bridge", "--mcp-url", "http://127.0.0.1:4000/mcp"]`).
 
-#### Option B: Standalone Headless Mode (`--mcp-stdio`)
+To run Pivxel headless with no window (Claude still draws and previews, you just don't watch live), use `"args": ["--mcp-stdio"]` instead.
 
-If you want Claude Desktop to spawn an isolated headless Pivxel instance without opening a desktop window:
+### Other MCP clients
+
+MCP is an open standard, so other MCP-compatible apps can connect too, either with the same `--mcp-bridge` command or directly over HTTP while Pivxel is running:
 
 ```json
 {
   "mcpServers": {
-    "pivxel": {
-      "command": "C:\\path\\to\\Pivxel\\target\\release\\pivxel.exe",
-      "args": ["--mcp-stdio"]
-    }
+    "pivxel": { "serverUrl": "http://127.0.0.1:3847/mcp" }
   }
 }
 ```
 
-> **Note**: Claude Free tier is supported via MCP; a Claude Pro plan is recommended for multi-pass sprite generation and iterative canvas inspection.
+Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE transport. Pivxel is built and tested with Claude in mind, and `preview` only helps models that can look at images.
 
 ---
 
