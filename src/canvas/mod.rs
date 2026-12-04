@@ -6,9 +6,11 @@ pub mod layer;
 pub mod lint;
 pub mod palette;
 pub mod reference;
+pub mod selection;
 pub mod tools;
 
 pub use reference::ReferenceImage;
+pub use selection::{Clip, Selection};
 
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +35,10 @@ pub struct StudioState {
     pub last_mcp_tool: Option<String>,
     /// Locked reference image drawn under the canvas; not saved or exported.
     pub reference: Option<ReferenceImage>,
+    /// Marquee selection on the canvas (not part of undo history).
+    pub selection: Option<Selection>,
+    /// Pixels from the last copy or cut.
+    pub clipboard: Option<Clip>,
 }
 
 impl Default for StudioState {
@@ -44,6 +50,8 @@ impl Default for StudioState {
             revision: 0,
             last_mcp_tool: None,
             reference: None,
+            selection: None,
+            clipboard: None,
         }
     }
 }
@@ -64,6 +72,7 @@ impl StudioState {
         bg_color: RgbaColor,
         preserve_existing: bool,
     ) -> Result<(), String> {
+        self.selection = None;
         CanvasDocument::validate_dimensions(width, height)?;
         let snapshot = self.doc.clone();
         if preserve_existing {
@@ -85,6 +94,7 @@ impl StudioState {
         bg_color: RgbaColor,
         mode: ColorMode,
     ) -> Result<(), String> {
+        self.selection = None;
         let mut doc = CanvasDocument::new_canvas(width, height, RgbaColor::TRANSPARENT)?;
         if mode == ColorMode::Grayscale {
             doc.palette.colors = grayscale_palette();
@@ -246,6 +256,52 @@ impl StudioState {
                 Err(e)
             }
         }
+    }
+
+    /// Copy the selection (or the whole layer) to the clipboard.
+    pub fn copy_selection(&mut self) -> bool {
+        let sel = self.selection.unwrap_or_else(|| Selection::all(&self.doc));
+        match selection::copy_region(&self.doc, sel) {
+            Some(clip) => {
+                self.clipboard = Some(clip);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Clear the selected pixels on the active layer as one undo step.
+    pub fn delete_selection(&mut self) -> u32 {
+        let Some(sel) = self.selection else { return 0 };
+        if self.doc.active_layer_ref().locked {
+            return 0;
+        }
+        self.apply_edit(|d| Ok(selection::clear_region(d, sel))).unwrap_or(0)
+    }
+
+    pub fn cut_selection(&mut self) -> bool {
+        if self.selection.is_none() || !self.copy_selection() {
+            return false;
+        }
+        self.delete_selection();
+        true
+    }
+
+    /// Stamp the clipboard at the selection's corner (or the top-left) and
+    /// select the pasted pixels so they can be moved.
+    pub fn paste(&mut self) -> bool {
+        let Some(clip) = self.clipboard.clone() else { return false };
+        if self.doc.active_layer_ref().locked {
+            return false;
+        }
+        let (x, y) = self
+            .selection
+            .and_then(|s| s.clamped(self.doc.width, self.doc.height))
+            .map_or((0, 0), |s| (s.x, s.y));
+        let _ = self.apply_edit(|d| Ok(selection::stamp(d, &clip, x, y)));
+        self.selection = Some(Selection { x, y, w: clip.w, h: clip.h });
+        self.revision += 1;
+        true
     }
 
     pub fn undo(&mut self) -> bool {

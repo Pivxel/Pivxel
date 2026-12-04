@@ -35,6 +35,14 @@ pub enum MenuAction {
     ZoomOut,
     FitView,
     ToggleUiScale,
+    SelectAll,
+    Deselect,
+    Cut,
+    Copy,
+    Paste,
+    DeleteSelection,
+    ToggleOnion,
+    ToggleLayerLock,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -48,6 +56,10 @@ pub struct MenuContext {
     pub many_frames: bool,
     pub playing: bool,
     pub grid: bool,
+    pub has_selection: bool,
+    pub has_clipboard: bool,
+    pub onion: bool,
+    pub layer_locked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,6 +117,14 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 item("Undo", "Ctrl+Z", Undo, e && c.can_undo),
                 item("Redo", "Ctrl+Y", Redo, e && c.can_redo),
+                Entry::Sep,
+                item("Cut", "Ctrl+X", Cut, e && c.has_selection),
+                item("Copy", "Ctrl+C", Copy, e),
+                item("Paste", "Ctrl+V", Paste, e && c.has_clipboard),
+                item("Delete", "Del", DeleteSelection, e && c.has_selection),
+                Entry::Sep,
+                item("Select All", "Ctrl+A", SelectAll, e),
+                item("Deselect", "Ctrl+D", Deselect, e && c.has_selection),
             ],
         ),
         (
@@ -121,6 +141,7 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 item("New Layer", "", NewLayer, e),
                 item("Delete Layer", "", DeleteLayer, e && c.many_layers),
+                check("Lock Layer", "", ToggleLayerLock, e, c.layer_locked),
                 Entry::Sep,
                 item("Flip Horizontal", "", FlipLayerH, e),
                 item("Flip Vertical", "", FlipLayerV, e),
@@ -140,6 +161,7 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
             "View",
             vec![
                 check("Pixel Grid", "", ToggleGrid, e, c.grid),
+                check("Onion Skin", "", ToggleOnion, e, c.onion),
                 item("Zoom In", "", ZoomIn, e),
                 item("Zoom Out", "", ZoomOut, e),
                 item("Fit to Window", "", FitView, e),

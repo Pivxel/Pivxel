@@ -7,7 +7,8 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{CustomCursor, Icon, Window, WindowId};
+use crate::ui::cursors::{cursor_rgba, CursorKind};
 
 use crate::canvas::icon::load_embedded_icon_rgba;
 use crate::canvas::{CanvasDocument, RgbaColor, SharedStudioState, ToolController, ToolKind};
@@ -22,7 +23,7 @@ use crate::ui::canvas_view::{show_canvas_view, CanvasCache};
 use crate::ui::export_modal::show_export_modal;
 use crate::ui::layers_panel::show_layers_panel;
 use crate::ui::palette_panel::show_palette_panel;
-use crate::ui::pixui::{InputState, PixUi, PixelBuffer, Rect, SimpleKey};
+use crate::ui::pixui::{InputState, PixUi, PixelBuffer, Rect, SimpleKey, TextEditState};
 use crate::ui::renderer::{PresentOutcome, WgpuBlitter};
 use crate::ui::skin::{SkinAtlas, COL_WORKSPACE_BG};
 use crate::ui::status_bar::show_status_bar;
@@ -165,6 +166,13 @@ pub struct PivxelApp {
     notice: Option<Result<String, String>>,
     exit_requested: bool,
     window_title: String,
+    text_edit: TextEditState,
+    new_was_open: bool,
+    export_was_open: bool,
+    /// Cursor the last UI pass asked for, and what the window currently shows.
+    cursor_want: CursorKind,
+    cursor_applied: Option<(CursorKind, u32)>,
+    cursor_cache: std::collections::HashMap<(CursorKind, u32), CustomCursor>,
 }
 
 impl PivxelApp {
@@ -226,6 +234,12 @@ impl PivxelApp {
             notice: None,
             exit_requested: false,
             window_title: String::new(),
+            text_edit: TextEditState::default(),
+            new_was_open: false,
+            export_was_open: false,
+            cursor_want: CursorKind::Arrow,
+            cursor_applied: None,
+            cursor_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -239,6 +253,33 @@ impl PivxelApp {
         match scene {
             "new" => self.new_canvas_modal.open_new(),
             "export" => self.export_modal.open = true,
+            "humans" => {
+                let mut g = self.shared_state.lock().unwrap();
+                g.doc = CanvasDocument::new_canvas(24, 16, RgbaColor::TRANSPARENT).unwrap();
+                let ball = |d: &mut CanvasDocument, cx: i32, col: RgbaColor| {
+                    crate::canvas::draw::ellipse(d, cx, 4, 7, 7, true, col);
+                };
+                ball(&mut g.doc, 3, RgbaColor::rgb(255, 160, 40));
+                g.doc.add_frame();
+                ball(&mut g.doc, 9, RgbaColor::rgb(255, 160, 40));
+                g.doc.add_frame();
+                ball(&mut g.doc, 15, RgbaColor::rgb(255, 160, 40));
+                g.doc.select_frame(1).unwrap();
+                g.doc.manage_layer("create", "Shadow").unwrap();
+                g.doc.fill_rect(8, 12, 9, 2, RgbaColor::rgb(20, 20, 40));
+                g.doc.set_layer_opacity(1, 128).unwrap();
+                g.doc.manage_layer("lock", "Shadow").unwrap();
+                g.selection = Some(crate::canvas::Selection { x: 7, y: 3, w: 11, h: 12 });
+                g.revision += 1;
+                drop(g);
+                self.viewport.onion_skin = true;
+                self.active_tool = ToolKind::Select;
+            }
+            "export_cur" => {
+                self.export_modal.open = true;
+                self.export_modal.mode = ExportMode::Cursor;
+                self.export_modal.path_input = "cursor.cur".into();
+            }
             "home" => {
                 self.home_tab = true;
                 self.view = View::Home;
@@ -291,6 +332,10 @@ impl PivxelApp {
             many_frames: g.doc.frames.len() > 1,
             playing: self.playback.playing,
             grid: self.viewport.show_grid,
+            has_selection: g.selection.is_some(),
+            has_clipboard: g.clipboard.is_some(),
+            onion: self.viewport.onion_skin,
+            layer_locked: g.doc.active_layer_ref().locked,
         }
     }
 
@@ -450,6 +495,43 @@ impl PivxelApp {
         self.new_canvas_modal.open_new();
     }
 
+    /// Point the export path at a sensible folder: keep a full path the user
+    /// already chose, otherwise use the sprite's folder (or the last folder used)
+    /// and name the file after the sprite.
+    fn prepare_export_path(&mut self) {
+        let current = std::path::PathBuf::from(self.export_modal.path_input.trim());
+        let has_dir = current.parent().map_or(false, |p| !p.as_os_str().is_empty());
+        if has_dir {
+            return;
+        }
+        let ext = match self.export_modal.mode {
+            crate::ui::ExportMode::Gif => "gif",
+            crate::ui::ExportMode::Cursor => "cur",
+            _ => "png",
+        };
+        let stem = self
+            .current_path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| match self.export_modal.mode {
+                crate::ui::ExportMode::SpriteSheet => "spritesheet".into(),
+                crate::ui::ExportMode::Gif => "animation".into(),
+                crate::ui::ExportMode::Cursor => "cursor".into(),
+                _ => "sprite".into(),
+            });
+        let dir = self
+            .current_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .or_else(|| self.recent.folders().into_iter().next())
+            .or_else(|| std::env::var_os("USERPROFILE").map(|h| std::path::PathBuf::from(h).join("Pictures")));
+        if let Some(dir) = dir {
+            self.export_modal.path_input = dir.join(format!("{}.{}", stem, ext)).display().to_string();
+        }
+    }
+
     fn perform_home(&mut self, action: HomeAction) {
         match action {
             HomeAction::NewSprite => self.open_new_sprite_dialog(),
@@ -560,6 +642,21 @@ impl PivxelApp {
                 self.ui_scale = if self.ui_scale == 2 { 1 } else { 2 };
                 self.viewport.needs_fit = true;
             }
+            SelectAll => self.selection_command('a'),
+            Deselect => self.selection_command('d'),
+            Cut => self.selection_command('x'),
+            Copy => self.selection_command('c'),
+            Paste => self.selection_command('v'),
+            DeleteSelection => {
+                self.tool_ctrl.abort_stroke();
+                state.lock().expect("studio state lock").delete_selection();
+            }
+            ToggleOnion => self.viewport.onion_skin = !self.viewport.onion_skin,
+            ToggleLayerLock => {
+                let mut g = state.lock().expect("studio state lock");
+                let name = g.doc.active_layer_ref().name.clone();
+                let _ = g.apply_manage_layer("toggle_lock", &name);
+            }
         }
     }
 
@@ -583,7 +680,13 @@ impl PivxelApp {
         for k in keys {
             if let SimpleKey::Char(c) = k {
                 let lower = c.to_ascii_lowercase();
-                if cmd && matches!(lower, 'n' | 'o' | 's' | 'e') {
+                if cmd && matches!(lower, '=' | '+' | '-' | '0') {
+                    self.perform_menu(match lower {
+                        '-' => MenuAction::ZoomOut,
+                        '0' => MenuAction::FitView,
+                        _ => MenuAction::ZoomIn,
+                    });
+                } else                 if cmd && matches!(lower, 'n' | 'o' | 's' | 'e') {
                     self.menu.open = None;
                     self.perform_menu(match lower {
                         'n' => MenuAction::NewSprite,
@@ -603,12 +706,19 @@ impl PivxelApp {
                     self.canvas_cache.clear_interaction();
                     let mut guard = self.shared_state.lock().expect("studio state lock");
                     guard.redo();
+                } else if cmd && matches!(lower, 'a' | 'd' | 'c' | 'x' | 'v') {
+                    self.selection_command(lower);
                 } else if !cmd {
                     let next_tool = match lower {
                         'b' => Some(ToolKind::Pencil),
                         'e' => Some(ToolKind::Eraser),
                         'i' => Some(ToolKind::Eyedropper),
                         'g' => Some(ToolKind::BucketFill),
+                        'l' => Some(ToolKind::Line),
+                        'u' => Some(ToolKind::Rect),
+                        'o' => Some(ToolKind::Ellipse),
+                        'm' => Some(ToolKind::Select),
+                        'v' => Some(ToolKind::Move),
                         _ => None,
                     };
                     if let Some(tool) = next_tool {
@@ -626,12 +736,72 @@ impl PivxelApp {
             }
         }
 
+        for k in self.input.keys_pressed.clone() {
+            match k {
+                SimpleKey::Escape => {
+                    let mut g = self.shared_state.lock().expect("studio state lock");
+                    if g.selection.take().is_some() {
+                        g.revision += 1;
+                    }
+                }
+                SimpleKey::Delete | SimpleKey::Backspace => {
+                    self.tool_ctrl.abort_stroke();
+                    self.shared_state.lock().expect("studio state lock").delete_selection();
+                }
+                SimpleKey::Left | SimpleKey::Right | SimpleKey::Up | SimpleKey::Down
+                    if self.active_tool == ToolKind::Move =>
+                {
+                    let step = if shift { 8 } else { 1 };
+                    let (dx, dy) = match k {
+                        SimpleKey::Left => (-step, 0),
+                        SimpleKey::Right => (step, 0),
+                        SimpleKey::Up => (0, -step),
+                        _ => (0, step),
+                    };
+                    let mut g = self.shared_state.lock().expect("studio state lock");
+                    self.tool_ctrl.nudge(&mut g, dx, dy);
+                }
+                _ => {}
+            }
+        }
+
         if self.input.space_pressed {
             self.space_used_for_pan = false;
         }
         if self.input.space_released && !self.space_used_for_pan {
             self.playback.toggle();
         }
+    }
+
+    /// Ctrl+A select all, D deselect, C copy, X cut, V paste (then Move).
+    fn selection_command(&mut self, key: char) {
+        self.tool_ctrl.abort_stroke();
+        self.canvas_cache.clear_interaction();
+        let mut g = self.shared_state.lock().expect("studio state lock");
+        match key {
+            'a' => g.selection = Some(crate::canvas::Selection::all(&g.doc)),
+            'd' => g.selection = None,
+            'c' => {
+                g.copy_selection();
+            }
+            'x' => {
+                g.cut_selection();
+            }
+            'v' => {
+                if g.paste() {
+                    drop(g);
+                    self.active_tool = ToolKind::Move;
+                    return;
+                }
+            }
+            _ => {}
+        }
+        g.revision += 1;
+    }
+
+    fn has_selection(&self) -> bool {
+        self.view == View::Editor
+            && self.shared_state.lock().map_or(false, |g| g.selection.is_some())
     }
 
     fn render_ui_pass(&mut self) -> (UiConvergenceSnapshot, UiConvergenceSnapshot) {
@@ -662,6 +832,7 @@ impl PivxelApp {
         if modal_open {
             self.menu.open = None;
         }
+        self.text_edit.order.clear();
         let blocked = modal_open || self.menu.is_open();
         let editor = self.view == View::Editor;
 
@@ -676,6 +847,7 @@ impl PivxelApp {
                 tooltip: None,
                 modal_blocking: blocked,
                 start_time: self.start_time,
+                text: &mut self.text_edit,
             };
 
             let canvas_out = show_canvas_view(
@@ -683,7 +855,8 @@ impl PivxelApp {
                 canvas_rect,
                 &self.shared_state,
                 &mut self.tool_ctrl,
-                self.active_tool,
+                // Hold Alt to pick a color with any tool.
+                if self.input.alt { ToolKind::Eyedropper } else { self.active_tool },
                 &mut self.viewport,
                 &mut self.canvas_cache,
             );
@@ -691,6 +864,22 @@ impl PivxelApp {
                 self.space_used_for_pan = true;
             }
         }
+
+        // Pick the mouse cursor: the tool icon over the canvas, a hand while panning.
+        self.cursor_want = if editor
+            && !blocked
+            && canvas_rect.contains(self.input.mouse_x, self.input.mouse_y)
+        {
+            if self.input.space_down || self.input.middle_down {
+                CursorKind::Hand
+            } else if self.input.alt {
+                CursorKind::Eyedropper
+            } else {
+                CursorKind::for_tool(self.active_tool)
+            }
+        } else {
+            CursorKind::Arrow
+        };
 
         let before_panels = UiConvergenceSnapshot::capture(self);
         let menu_ctx = self.menu_context();
@@ -713,6 +902,7 @@ impl PivxelApp {
                 tooltip: None,
                 modal_blocking: blocked,
                 start_time: self.start_time,
+                text: &mut self.text_edit,
             };
 
             if editor {
@@ -832,6 +1022,21 @@ impl PivxelApp {
             self.focused_input = None;
         }
 
+        // Keyboard focus: Tab moves between inputs; dialogs focus their first field.
+        if self.focused_input.is_none() && self.input.key_pressed(SimpleKey::Tab) && modal_open {
+            self.text_edit.tab_request = Some(("", self.input.shift));
+        }
+        self.text_edit.resolve_tab(&mut self.focused_input);
+        if self.new_canvas_modal.open && !self.new_was_open {
+            self.focused_input = Some("nc_width");
+            self.text_edit.last_focus = None;
+        }
+        if self.export_modal.open && !self.export_was_open {
+            self.prepare_export_path();
+        }
+        self.new_was_open = self.new_canvas_modal.open;
+        self.export_was_open = self.export_modal.open;
+
         let after_panels = UiConvergenceSnapshot::capture(self);
         (before_panels, after_panels)
     }
@@ -873,6 +1078,8 @@ impl PivxelApp {
             next_anim.or_else(|| advance_playback(&self.shared_state, &mut self.playback))
         } else if self.focused_input.is_some() {
             Some(Duration::from_millis(250))
+        } else if self.has_selection() {
+            Some(Duration::from_millis(150))
         } else {
             None
         }
@@ -887,6 +1094,7 @@ impl PivxelApp {
         self.modifiers = ModifiersState::empty();
         self.input.ctrl = false;
         self.input.shift = false;
+        self.input.alt = false;
         self.input.left_down = false;
         self.input.left_pressed = false;
         self.input.left_released = false;
@@ -945,6 +1153,7 @@ impl PivxelApp {
         }
 
         let next_wake = self.render_ui_frame(phys.width, phys.height);
+        self.apply_cursor(event_loop);
         if self.exit_requested {
             event_loop.exit();
             return;
@@ -976,6 +1185,30 @@ impl PivxelApp {
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + delay));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
+    /// Show the cursor picked by the last UI pass, scaled to match the UI pixels.
+    fn apply_cursor(&mut self, event_loop: &ActiveEventLoop) {
+        let scale = self.ui_scale.max(2);
+        let key = (self.cursor_want, scale);
+        if self.cursor_applied == Some(key) {
+            return;
+        }
+        let Some(window) = self.window.as_ref() else { return };
+        if !self.cursor_cache.contains_key(&key) {
+            let Some((rgba, w, h, (hx, hy))) = cursor_rgba(key.0, scale) else { return };
+            match CustomCursor::from_rgba(rgba, w as u16, h as u16, hx as u16, hy as u16) {
+                Ok(src) => {
+                    let cursor = event_loop.create_custom_cursor(src);
+                    self.cursor_cache.insert(key, cursor);
+                }
+                Err(_) => return,
+            }
+        }
+        if let Some(cursor) = self.cursor_cache.get(&key) {
+            window.set_cursor(cursor.clone());
+            self.cursor_applied = Some(key);
         }
     }
 
@@ -1035,7 +1268,7 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
 
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
         if matches!(cause, StartCause::ResumeTimeReached { .. })
-            && (self.playback.playing || self.focused_input.is_some())
+            && (self.playback.playing || self.focused_input.is_some() || self.has_selection())
         {
             self.request_redraw();
         }
@@ -1063,6 +1296,7 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
+                self.input.alt = self.modifiers.alt_key();
                 self.input.ctrl =
                     self.modifiers.control_key() || self.modifiers.super_key();
                 self.input.shift = self.modifiers.shift_key();
@@ -1130,8 +1364,26 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
                     Key::Named(NamedKey::Escape) if pressed => {
                         self.input.keys_pressed.push(SimpleKey::Escape);
                     }
+                    Key::Named(named) if pressed => {
+                        let k = match named {
+                            NamedKey::Tab => Some(SimpleKey::Tab),
+                            NamedKey::Delete => Some(SimpleKey::Delete),
+                            NamedKey::ArrowLeft => Some(SimpleKey::Left),
+                            NamedKey::ArrowRight => Some(SimpleKey::Right),
+                            NamedKey::ArrowUp => Some(SimpleKey::Up),
+                            NamedKey::ArrowDown => Some(SimpleKey::Down),
+                            NamedKey::Home => Some(SimpleKey::Home),
+                            NamedKey::End => Some(SimpleKey::End),
+                            _ => None,
+                        };
+                        if let Some(k) = k {
+                            self.input.keys_pressed.push(k);
+                        }
+                    }
                     Key::Character(s) if pressed => {
                         for ch in s.chars() {
+                            // Some platforms report Ctrl+letter as a control code; map it back.
+                            let ch = if (ch as u32) >= 1 && (ch as u32) <= 26 { (b'a' + ch as u8 - 1) as char } else { ch };
                             self.input.keys_pressed.push(SimpleKey::Char(ch));
                             if !self.input.ctrl {
                                 self.input.typed_chars.push(ch);
@@ -1139,6 +1391,12 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
                         }
                     }
                     _ => {}
+                }
+                self.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) => {
+                if !self.new_canvas_modal.open && !self.export_modal.open && self.confirm_discard() {
+                    self.open_path_unchecked(&path);
                 }
                 self.request_redraw();
             }
@@ -1280,8 +1538,8 @@ mod tests {
         app.render_ui_frame(1200, 760);
         assert_eq!(fb_pixel(&app, cx + 2, cy + 2), red);
 
-        // Click Undo button in toolbar (x = 175..193, y = 4..20)
-        app.input_mut().mouse_x = 184;
+        // Click Undo button in toolbar (x = 275..293)
+        app.input_mut().mouse_x = 284;
         app.input_mut().mouse_y = TOOLBAR_Y + 12;
         app.input_mut().left_pressed = true;
         app.input_mut().left_down = false;
@@ -1291,8 +1549,8 @@ mod tests {
         assert_ne!(fb_pixel(&app, cx + 2, cy + 2), red);
         assert_eq!(app.shared_state.lock().unwrap().revision, 2);
 
-        // Click "UI 2x" button in toolbar (x = 311..347, y = 4..20)
-        app.handle_cursor_moved(329.0 * 2.0, (TOOLBAR_Y as f64 + 12.0) * 2.0);
+        // Click "UI 2x" button in toolbar (x = 431..467)
+        app.handle_cursor_moved(449.0 * 2.0, (TOOLBAR_Y as f64 + 12.0) * 2.0);
         app.input_mut().left_pressed = true;
         app.input_mut().left_down = false;
         app.render_ui_frame(1200, 760);
@@ -1300,7 +1558,7 @@ mod tests {
         assert_eq!(app.ui_scale, 1);
         assert_eq!(app.framebuffer().width, 1200);
         assert_eq!(app.framebuffer().height, 760);
-        assert_eq!((app.input.mouse_x, app.input.mouse_y), (658, (TOOLBAR_Y + 12) * 2));
+        assert_eq!((app.input.mouse_x, app.input.mouse_y), (898, (TOOLBAR_Y + 12) * 2));
         assert_eq!(app.input.drag_delta(), (0, 0));
     }
 

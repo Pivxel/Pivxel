@@ -1,5 +1,7 @@
 use super::document::CanvasDocument;
+use super::draw;
 use super::palette::RgbaColor;
+use super::selection::{self, Clip, Selection};
 use super::StudioState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +10,22 @@ pub enum ToolKind {
     Eraser,
     Eyedropper,
     BucketFill,
+    Line,
+    Rect,
+    Ellipse,
+    Select,
+    Move,
+}
+
+impl ToolKind {
+    /// Tools that change pixels (and so respect layer locks).
+    pub fn edits_pixels(self) -> bool {
+        !matches!(self, ToolKind::Eyedropper | ToolKind::Select)
+    }
+
+    pub fn is_shape(self) -> bool {
+        matches!(self, ToolKind::Line | ToolKind::Rect | ToolKind::Ellipse)
+    }
 }
 
 pub fn bresenham_line(x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<(i32, i32)> {
@@ -66,6 +84,19 @@ pub struct ToolController {
     pub stroke_revision: u64,
     pub last_point: Option<(i32, i32)>,
     pub stroke_modified: bool,
+    /// Modifier keys for the current drag (set by the canvas view).
+    /// Shift: straight 45° lines, squares and circles. Ctrl: filled shapes.
+    pub shift: bool,
+    pub ctrl: bool,
+    /// Where the drag started, in canvas pixels.
+    start: Option<(i32, i32)>,
+    /// Active layer pixels when the drag started (shapes and move redraw from it).
+    layer_base: Option<Vec<RgbaColor>>,
+    /// Move tool: the lifted pixels and where they came from.
+    lifted: Option<(Selection, Clip)>,
+    had_selection: bool,
+    /// Select tool drag in progress.
+    selecting: bool,
 }
 
 impl ToolController {
@@ -74,7 +105,7 @@ impl ToolController {
     }
 
     pub fn is_stroke_active(&self) -> bool {
-        self.stroke_snapshot.is_some()
+        self.stroke_snapshot.is_some() || self.selecting
     }
 
     pub fn abort_stroke(&mut self) {
@@ -82,6 +113,10 @@ impl ToolController {
         self.stroke_revision = 0;
         self.last_point = None;
         self.stroke_modified = false;
+        self.start = None;
+        self.layer_base = None;
+        self.lifted = None;
+        self.selecting = false;
     }
 
     pub fn begin_stroke(
@@ -91,15 +126,29 @@ impl ToolController {
         x: i32,
         y: i32,
     ) -> bool {
+        if tool.edits_pixels() && state.doc.active_layer_ref().locked {
+            return false;
+        }
         match tool {
             ToolKind::Eyedropper => {
                 sample_eyedropper(state, x, y);
                 false
             }
+            ToolKind::Select => {
+                self.selecting = true;
+                self.start = Some((x, y));
+                self.last_point = Some((x, y));
+                false
+            }
             ToolKind::BucketFill => {
                 let snapshot = state.doc.clone();
+                let base = state.doc.active_layer_ref().pixels.clone();
+                if state.selection.map_or(false, |s| !s.contains(x, y)) {
+                    return false;
+                }
                 if let Ok(count) = state.doc.flood_fill(x, y, state.primary_color) {
                     if count > 0 {
+                        restore_outside_selection(state, &base);
                         state.history.push(snapshot);
                         state.revision += 1;
                         return true;
@@ -118,6 +167,9 @@ impl ToolController {
                 self.last_point = Some((x, y));
                 self.stroke_modified = false;
 
+                if state.selection.map_or(false, |s| !s.contains(x, y)) {
+                    return false;
+                }
                 if let Some(prev) = state.doc.get_pixel(x, y) {
                     if prev != color && state.doc.set_pixel(x, y, color) {
                         self.stroke_modified = true;
@@ -127,6 +179,23 @@ impl ToolController {
                     }
                 }
                 false
+            }
+            ToolKind::Line | ToolKind::Rect | ToolKind::Ellipse | ToolKind::Move => {
+                self.stroke_snapshot = Some(state.doc.clone());
+                self.stroke_revision = state.revision;
+                self.stroke_modified = false;
+                self.start = Some((x, y));
+                self.last_point = Some((x, y));
+                self.layer_base = Some(state.doc.active_layer_ref().pixels.clone());
+                if tool == ToolKind::Move {
+                    self.had_selection = state.selection.is_some();
+                    let sel = state.selection.unwrap_or_else(|| Selection::all(&state.doc));
+                    self.lifted = selection::copy_region(&state.doc, sel).map(|c| {
+                        let s = sel.clamped(state.doc.width, state.doc.height).unwrap_or(sel);
+                        (s, c)
+                    });
+                }
+                self.redraw_from_base(state, tool, x, y)
             }
         }
     }
@@ -142,6 +211,18 @@ impl ToolController {
             sample_eyedropper(state, x, y);
             return false;
         }
+        if tool == ToolKind::Select {
+            if let Some(start) = self.start.filter(|_| self.selecting) {
+                if Some((x, y)) != self.last_point {
+                    self.last_point = Some((x, y));
+                    let (w, h) = (state.doc.width as i32, state.doc.height as i32);
+                    let clamp = |(px, py): (i32, i32)| (px.clamp(0, w - 1), py.clamp(0, h - 1));
+                    state.selection = Some(Selection::from_corners(clamp(start), clamp((x, y))));
+                    return true;
+                }
+            }
+            return false;
+        }
         if tool == ToolKind::BucketFill || self.stroke_snapshot.is_none() {
             return false;
         }
@@ -150,6 +231,14 @@ impl ToolController {
         if state.revision != self.stroke_revision {
             self.abort_stroke();
             return false;
+        }
+
+        if tool.is_shape() || tool == ToolKind::Move {
+            if Some((x, y)) == self.last_point {
+                return false;
+            }
+            self.last_point = Some((x, y));
+            return self.redraw_from_base(state, tool, x, y);
         }
 
         let color = if tool == ToolKind::Pencil {
@@ -163,6 +252,9 @@ impl ToolController {
         let mut step_modified = false;
 
         for (px, py) in points {
+            if state.selection.map_or(false, |s| !s.contains(px, py)) {
+                continue;
+            }
             if let Some(prev) = state.doc.get_pixel(px, py) {
                 if prev != color && state.doc.set_pixel(px, py, color) {
                     self.stroke_modified = true;
@@ -179,13 +271,77 @@ impl ToolController {
         step_modified
     }
 
+    /// Shapes and move: rebuild the layer from its state at drag start, then
+    /// draw the shape (or place the lifted pixels) for the current point.
+    fn redraw_from_base(&mut self, state: &mut StudioState, tool: ToolKind, x: i32, y: i32) -> bool {
+        let (Some(base), Some(start)) = (self.layer_base.as_ref(), self.start) else { return false };
+        state.doc.active_layer_mut().pixels.clone_from(base);
+        let c = state.primary_color;
+        let (mut x1, mut y1) = (x, y);
+        if self.shift && tool.is_shape() {
+            (x1, y1) = constrain_point(tool, start, (x, y));
+        }
+        let doc = &mut state.doc;
+        match tool {
+            ToolKind::Line => {
+                draw::line(doc, start.0, start.1, x1, y1, c);
+            }
+            ToolKind::Rect | ToolKind::Ellipse => {
+                let b = Selection::from_corners(start, (x1, y1));
+                let (bw, bh) = (b.w as i32, b.h as i32);
+                if tool == ToolKind::Ellipse {
+                    draw::ellipse(doc, b.x, b.y, bw, bh, self.ctrl, c);
+                } else if self.ctrl {
+                    doc.fill_rect(b.x, b.y, b.w, b.h, c);
+                } else {
+                    draw::rect_outline(doc, b.x, b.y, bw, bh, c);
+                }
+            }
+            ToolKind::Move => {
+                if let Some((from, clip)) = &self.lifted {
+                    let (dx, dy) = (x - start.0, y - start.1);
+                    selection::clear_region(doc, *from);
+                    selection::stamp(doc, clip, from.x + dx, from.y + dy);
+                    if self.had_selection {
+                        state.selection = Some(from.offset(dx, dy));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if tool.is_shape() {
+            let base = self.layer_base.take().unwrap_or_default();
+            restore_outside_selection(state, &base);
+            self.layer_base = Some(base);
+        }
+        let changed = self.layer_base.as_ref().map_or(false, |b| *b != state.doc.active_layer_ref().pixels);
+        self.stroke_modified = changed;
+        state.revision += 1;
+        self.stroke_revision = state.revision;
+        true
+    }
+
     pub fn end_stroke(&mut self, state: &mut StudioState) -> bool {
+        if self.selecting {
+            // A click without dragging clears the selection.
+            if self.start == self.last_point {
+                state.selection = None;
+            }
+            self.selecting = false;
+            self.start = None;
+            self.last_point = None;
+            state.revision += 1;
+            return false;
+        }
         let snapshot = self.stroke_snapshot.take();
         let modified = self.stroke_modified;
         let expected_revision = self.stroke_revision;
         self.last_point = None;
         self.stroke_modified = false;
         self.stroke_revision = 0;
+        self.start = None;
+        self.layer_base = None;
+        self.lifted = None;
 
         if let Some(snap) = snapshot {
             if state.revision == expected_revision && modified {
@@ -194,6 +350,51 @@ impl ToolController {
             }
         }
         false
+    }
+
+    /// Move the selection's pixels (or the whole layer) by one step as a single
+    /// undoable edit, e.g. for arrow-key nudges.
+    pub fn nudge(&mut self, state: &mut StudioState, dx: i32, dy: i32) -> bool {
+        if self.is_stroke_active() {
+            return false;
+        }
+        if !self.begin_stroke(state, ToolKind::Move, 0, 0) && self.stroke_snapshot.is_none() {
+            return false;
+        }
+        self.continue_stroke(state, ToolKind::Move, dx, dy);
+        self.end_stroke(state)
+    }
+}
+
+/// Shift-drag: lines snap to 0/45/90 degrees; boxes become squares.
+fn constrain_point(tool: ToolKind, start: (i32, i32), p: (i32, i32)) -> (i32, i32) {
+    let (dx, dy) = (p.0 - start.0, p.1 - start.1);
+    if tool == ToolKind::Line {
+        let (ax, ay) = (dx.abs(), dy.abs());
+        if ax > ay * 2 {
+            return (p.0, start.1);
+        }
+        if ay > ax * 2 {
+            return (start.0, p.1);
+        }
+    }
+    let m = dx.abs().max(dy.abs());
+    (start.0 + m * dx.signum(), start.1 + m * dy.signum())
+}
+
+/// Undo changes outside the selection, so tools only paint inside it.
+fn restore_outside_selection(state: &mut StudioState, base: &[RgbaColor]) {
+    let Some(sel) = state.selection else { return };
+    let w = state.doc.width as i32;
+    let layer = &mut state.doc.active_layer_mut().pixels;
+    if layer.len() != base.len() {
+        return;
+    }
+    for (i, (px, b)) in layer.iter_mut().zip(base).enumerate() {
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        if !sel.contains(x, y) {
+            *px = *b;
+        }
     }
 }
 
@@ -238,5 +439,119 @@ mod tests {
         tc.begin_stroke(&mut state, ToolKind::Eyedropper, 1, 1);
         assert_eq!(state.primary_color, green);
         assert!(!state.history.can_undo());
+    }
+
+    fn drag(tc: &mut ToolController, s: &mut StudioState, tool: ToolKind, from: (i32, i32), to: (i32, i32)) {
+        tc.begin_stroke(s, tool, from.0, from.1);
+        tc.continue_stroke(s, tool, to.0, to.1);
+        tc.end_stroke(s);
+    }
+
+    fn opaque(s: &StudioState) -> usize {
+        s.doc.active_layer_ref().pixels.iter().filter(|p| p.a > 0).count()
+    }
+
+    #[test]
+    fn shape_tools_preview_live_and_commit_one_undo_step() {
+        let mut s = StudioState::new();
+        s.doc = CanvasDocument::new_canvas(16, 16, RgbaColor::TRANSPARENT).unwrap();
+        s.primary_color = RgbaColor::rgb(255, 0, 0);
+        let mut tc = ToolController::new();
+
+        // Dragging back and forth leaves only the final shape.
+        tc.begin_stroke(&mut s, ToolKind::Rect, 2, 2);
+        tc.continue_stroke(&mut s, ToolKind::Rect, 12, 12);
+        tc.continue_stroke(&mut s, ToolKind::Rect, 5, 5);
+        assert!(tc.end_stroke(&mut s));
+        assert_eq!(opaque(&s), 12, "4x4 outline");
+        assert!(s.undo());
+        assert_eq!(opaque(&s), 0);
+
+        tc.ctrl = true;
+        drag(&mut tc, &mut s, ToolKind::Rect, (0, 0), (3, 2));
+        assert_eq!(opaque(&s), 12, "filled 4x3");
+        tc.ctrl = false;
+
+        // Shift snaps a shallow line to horizontal.
+        s.doc = CanvasDocument::new_canvas(16, 16, RgbaColor::TRANSPARENT).unwrap();
+        tc.shift = true;
+        drag(&mut tc, &mut s, ToolKind::Line, (1, 5), (10, 6));
+        assert_eq!(s.doc.get_pixel(10, 5), Some(s.primary_color));
+        assert_eq!(opaque(&s), 10);
+        // Shift makes the ellipse box square.
+        s.doc = CanvasDocument::new_canvas(16, 16, RgbaColor::TRANSPARENT).unwrap();
+        drag(&mut tc, &mut s, ToolKind::Ellipse, (0, 0), (9, 3));
+        let ys: Vec<i32> = (0..16).filter(|&y| (0..16).any(|x| s.doc.get_pixel(x, y).unwrap().a > 0)).collect();
+        assert_eq!((ys.first(), ys.last()), (Some(&0), Some(&9)));
+    }
+
+    #[test]
+    fn select_move_and_clip_to_selection() {
+        let mut s = StudioState::new();
+        s.doc = CanvasDocument::new_canvas(8, 8, RgbaColor::TRANSPARENT).unwrap();
+        let red = RgbaColor::rgb(255, 0, 0);
+        s.doc.set_pixel(1, 1, red);
+        s.doc.set_pixel(6, 6, red);
+        let mut tc = ToolController::new();
+
+        drag(&mut tc, &mut s, ToolKind::Select, (0, 0), (2, 2));
+        assert_eq!(s.selection, Some(Selection { x: 0, y: 0, w: 3, h: 3 }));
+
+        // Move drags only the selected pixel, and the selection follows.
+        drag(&mut tc, &mut s, ToolKind::Move, (1, 1), (4, 2));
+        assert_eq!(s.doc.get_pixel(1, 1), Some(RgbaColor::TRANSPARENT));
+        assert_eq!(s.doc.get_pixel(4, 2), Some(red));
+        assert_eq!(s.doc.get_pixel(6, 6), Some(red));
+        assert_eq!(s.selection, Some(Selection { x: 3, y: 1, w: 3, h: 3 }));
+        assert!(s.undo());
+        assert_eq!(s.doc.get_pixel(1, 1), Some(red));
+
+        // Painting is clipped to the selection.
+        s.selection = Some(Selection { x: 0, y: 0, w: 2, h: 8 });
+        s.primary_color = RgbaColor::rgb(0, 0, 255);
+        drag(&mut tc, &mut s, ToolKind::Pencil, (0, 4), (7, 4));
+        assert_eq!(s.doc.get_pixel(1, 4), Some(s.primary_color));
+        assert_eq!(s.doc.get_pixel(2, 4), Some(RgbaColor::TRANSPARENT));
+        tc.begin_stroke(&mut s, ToolKind::BucketFill, 0, 7);
+        assert_eq!(s.doc.get_pixel(1, 7).unwrap().a, 255);
+        assert_eq!(s.doc.get_pixel(5, 7), Some(RgbaColor::TRANSPARENT));
+
+        // A click with Select clears it; arrow nudge moves the whole layer.
+        drag(&mut tc, &mut s, ToolKind::Select, (3, 3), (3, 3));
+        assert_eq!(s.selection, None);
+        assert!(tc.nudge(&mut s, 1, 0));
+        assert_eq!(s.doc.get_pixel(7, 6), Some(red));
+    }
+
+    #[test]
+    fn locked_layers_ignore_drawing_and_clipboard_round_trips() {
+        let mut s = StudioState::new();
+        s.doc = CanvasDocument::new_canvas(8, 8, RgbaColor::TRANSPARENT).unwrap();
+        let mut tc = ToolController::new();
+        s.apply_manage_layer("lock", "Layer 1").unwrap();
+        s.primary_color = RgbaColor::rgb(9, 9, 9);
+        assert!(!tc.begin_stroke(&mut s, ToolKind::Pencil, 1, 1));
+        drag(&mut tc, &mut s, ToolKind::Rect, (0, 0), (4, 4));
+        assert_eq!(opaque(&s), 0);
+        s.apply_manage_layer("unlock", "Layer 1").unwrap();
+
+        s.doc.set_pixel(0, 0, RgbaColor::WHITE);
+        s.selection = Some(Selection { x: 0, y: 0, w: 2, h: 2 });
+        assert!(s.cut_selection());
+        assert_eq!(opaque(&s), 0);
+        s.selection = Some(Selection { x: 5, y: 5, w: 1, h: 1 });
+        assert!(s.paste());
+        assert_eq!(s.doc.get_pixel(5, 5), Some(RgbaColor::WHITE));
+        assert_eq!(s.selection, Some(Selection { x: 5, y: 5, w: 2, h: 2 }));
+    }
+
+    #[test]
+    fn layer_opacity_scales_compositing() {
+        let mut doc = CanvasDocument::new_canvas(1, 1, RgbaColor::rgb(200, 0, 0)).unwrap();
+        doc.set_layer_opacity(0, 51).unwrap();
+        assert_eq!(doc.composite_frame(0).unwrap()[0].a, 51);
+        let json = serde_json::to_string(&doc).unwrap().replace(",\"opacity\":51,\"locked\":false", "");
+        let old: CanvasDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.frames[0].layers[0].opacity, 255, "old projects load fully opaque");
     }
 }

@@ -8,6 +8,9 @@ use super::{CanvasViewportState, Vec2};
 pub struct CanvasCache {
     pixels: Vec<RgbaColor>,
     reference: Vec<RgbaColor>,
+    onion_prev: Vec<RgbaColor>,
+    onion_next: Vec<RgbaColor>,
+    last_onion: bool,
     last_revision: u64,
     last_frame: usize,
     last_dims: (u32, u32),
@@ -31,7 +34,7 @@ impl CanvasCache {
         self.eyedropper_dragging = false;
     }
 
-    pub fn sync(&mut self, shared_state: &SharedStudioState) -> (u32, u32) {
+    pub fn sync(&mut self, shared_state: &SharedStudioState, onion: bool) -> (u32, u32) {
         let guard = shared_state.lock().expect("studio state lock");
         let revision = guard.revision;
         let active_frame = guard.doc.active_frame;
@@ -44,6 +47,7 @@ impl CanvasCache {
             || active_frame != self.last_frame
             || (width, height) != self.last_dims
             || self.pixels.len() != expected_len
+            || onion != self.last_onion
         {
             self.pixels = guard
                 .doc
@@ -55,6 +59,18 @@ impl CanvasCache {
                 .filter(|r| r.visible)
                 .map(|r| r.aligned(width, height))
                 .unwrap_or_default();
+            let frames = guard.doc.frames.len();
+            let onion_frame = |i: Option<usize>| -> Vec<RgbaColor> {
+                match i {
+                    Some(i) if onion && i < frames && i != active_frame => {
+                        guard.doc.composite_frame(i).unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                }
+            };
+            self.onion_prev = onion_frame(active_frame.checked_sub(1));
+            self.onion_next = onion_frame(Some(active_frame + 1));
+            self.last_onion = onion;
             self.last_revision = revision;
             self.last_frame = active_frame;
             self.last_dims = (width, height);
@@ -66,6 +82,12 @@ impl CanvasCache {
 
 pub struct CanvasViewOutput {
     pub used_space_for_pan: bool,
+}
+
+/// Faint, tinted copy of a neighbouring frame's pixel for onion skinning.
+fn onion_tint(p: RgbaColor, tint: (u8, u8, u8)) -> RgbaColor {
+    let mix = |a: u8, b: u8| ((a as u16 + 2 * b as u16) / 3) as u8;
+    RgbaColor::new(mix(p.r, tint.0), mix(p.g, tint.1), mix(p.b, tint.2), (p.a as u16 * 90 / 255) as u8)
 }
 
 fn screen_to_pixel_unclamped(
@@ -191,6 +213,9 @@ pub fn show_canvas_view(
         cache.eyedropper_dragging = false;
     }
 
+    tool_ctrl.shift = ui.input.shift;
+    tool_ctrl.ctrl = ui.input.ctrl;
+
     if !space_down && !ui.modal_blocking {
         if ui.input.left_pressed && hovered {
             if let Some((px, py)) = screen_to_pixel(mx, my, canvas_x, canvas_y, zoom, doc_w, doc_h)
@@ -224,7 +249,8 @@ pub fn show_canvas_view(
         }
     }
 
-    cache.sync(shared_state);
+    cache.sync(shared_state, viewport.onion_skin);
+    let selection = shared_state.lock().expect("studio state lock").selection;
 
     // Render workspace background
     let prev_clip = ui.buf.clip_rect();
@@ -276,6 +302,13 @@ pub fn show_canvas_view(
                     if let Some(r) = cache.reference.get(row_offset + cx as usize) {
                         ui.buf.put_pixel(sx, sy, *r);
                     }
+                    let i = row_offset + cx as usize;
+                    if let Some(p) = cache.onion_prev.get(i).filter(|p| p.a > 0) {
+                        ui.buf.put_pixel(sx, sy, onion_tint(*p, (255, 70, 100)));
+                    }
+                    if let Some(p) = cache.onion_next.get(i).filter(|p| p.a > 0) {
+                        ui.buf.put_pixel(sx, sy, onion_tint(*p, (60, 150, 255)));
+                    }
                     if src.a > 0 {
                         ui.buf.put_pixel(sx, sy, src);
                     }
@@ -322,6 +355,26 @@ pub fn show_canvas_view(
         ),
         COL_OUTLINE,
     );
+
+    // Marching-ants selection outline
+    if let Some(sel) = selection {
+        let x0 = (canvas_x + sel.x as f32 * zoom).floor() as i32;
+        let y0 = (canvas_y + sel.y as f32 * zoom).floor() as i32;
+        let x1 = (canvas_x + (sel.x + sel.w as i32) as f32 * zoom).floor() as i32 - 1;
+        let y1 = (canvas_y + (sel.y + sel.h as i32) as f32 * zoom).floor() as i32 - 1;
+        let phase = (ui.start_time.elapsed().as_millis() / 150) as i32;
+        let ant = |d: i32| {
+            if (d + phase).rem_euclid(8) < 4 { RgbaColor::WHITE } else { RgbaColor::new(20, 18, 28, 255) }
+        };
+        for x in x0..=x1 {
+            ui.buf.put_pixel(x, y0, ant(x - x0));
+            ui.buf.put_pixel(x, y1, ant(x1 - x));
+        }
+        for y in y0..=y1 {
+            ui.buf.put_pixel(x1, y, ant(y - y0));
+            ui.buf.put_pixel(x0, y, ant(y1 - y));
+        }
+    }
 
     // Pixel hover reticle
     if let Some((hx, hy)) = viewport.hovered_pixel {
@@ -394,6 +447,7 @@ mod tests {
                 tooltip: None,
                 modal_blocking: false,
                 start_time: Instant::now(),
+                text: &mut crate::ui::pixui::TextEditState::default(),
             };
             show_canvas_view(
                 &mut ui,

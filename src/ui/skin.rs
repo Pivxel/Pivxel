@@ -34,6 +34,8 @@ pub const COL_TEXT: RgbaColor = RgbaColor::new(236, 232, 244, 255);
 pub const COL_TEXT_DIM: RgbaColor = RgbaColor::new(160, 154, 176, 255);
 pub const COL_TEXT_DARK: RgbaColor = RgbaColor::new(24, 20, 32, 255);
 pub const COL_TEXT_SHADOW: RgbaColor = RgbaColor::new(20, 17, 28, 255);
+/// Text selection highlight in inputs.
+pub const COL_SELECTION: RgbaColor = RgbaColor::new(98, 72, 138, 255);
 
 pub const COL_ACCENT_GOLD: RgbaColor = RgbaColor::new(244, 180, 27, 255);
 pub const COL_STATUS_OK: RgbaColor = RgbaColor::new(118, 214, 124, 255);
@@ -75,6 +77,14 @@ pub enum IconKind {
     Close,
     Open,
     Home,
+    Line,
+    Rect,
+    Ellipse,
+    Select,
+    Move,
+    Onion,
+    Lock,
+    Unlock,
 }
 
 pub struct Sprite9 {
@@ -394,6 +404,94 @@ pub fn icon_bitmap(kind: IconKind) -> &'static [&'static str; 9] {
             "#o.....o.",
             "#o....o..",
             "########.",
+            ".........",
+        ],
+        IconKind::Line => &[
+            ".........",
+            ".......o.",
+            "......##.",
+            ".....##..",
+            "....##...",
+            "...##....",
+            "..##.....",
+            ".o.......",
+            ".........",
+        ],
+        IconKind::Rect => &[
+            ".........",
+            ".#######.",
+            ".#.....#.",
+            ".#.....#.",
+            ".#.....#.",
+            ".#.....#.",
+            ".#.....#.",
+            ".#######.",
+            ".........",
+        ],
+        IconKind::Ellipse => &[
+            ".........",
+            "...###...",
+            "..#...#..",
+            ".#.....#.",
+            ".#.....#.",
+            ".#.....#.",
+            "..#...#..",
+            "...###...",
+            ".........",
+        ],
+        IconKind::Select => &[
+            ".........",
+            ".##.##.#.",
+            ".#.......",
+            ".......#.",
+            ".#.......",
+            ".......#.",
+            ".#.......",
+            ".#.##.##.",
+            ".........",
+        ],
+        IconKind::Move => &[
+            "....#....",
+            "...###...",
+            "....#....",
+            ".#..#..#.",
+            "#########",
+            ".#..#..#.",
+            "....#....",
+            "...###...",
+            "....#....",
+        ],
+        IconKind::Onion => &[
+            ".........",
+            ".ooo.....",
+            "o...o....",
+            "o..###...",
+            "o.#o..#..",
+            ".o#....#.",
+            "..#....#.",
+            "...####..",
+            ".........",
+        ],
+        IconKind::Lock => &[
+            "...###...",
+            "..#...#..",
+            "..#...#..",
+            ".#######.",
+            ".#ooooo#.",
+            ".#oo#oo#.",
+            ".#ooooo#.",
+            ".#######.",
+            ".........",
+        ],
+        IconKind::Unlock => &[
+            "...###...",
+            "..#...#..",
+            "......#..",
+            ".#######.",
+            ".#.....#.",
+            ".#..#..#.",
+            ".#.....#.",
+            ".#######.",
             ".........",
         ],
         IconKind::Home => &[

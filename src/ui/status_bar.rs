@@ -21,9 +21,16 @@ pub fn show_status_bar(
     let prev_clip = ui.buf.clip_rect();
     ui.buf.set_clip(rect.inset(2));
 
-    let (width, height, mode) = {
+    let (width, height, mode, frame, frames, layer) = {
         let guard = shared_state.lock().expect("studio state lock");
-        (guard.doc.width, guard.doc.height, guard.doc.color_mode)
+        (
+            guard.doc.width,
+            guard.doc.height,
+            guard.doc.color_mode,
+            guard.doc.active_frame,
+            guard.doc.frames.len(),
+            guard.doc.active_layer_ref().name.clone(),
+        )
     };
 
     let ty = rect.y + (rect.h - GLYPH_H) / 2;
@@ -49,6 +56,17 @@ pub fn show_status_bar(
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
 
+    let frame_str = format!("Frame {}/{}", frame + 1, frames);
+    ui.buf.draw_text(x, ty, &frame_str, COL_TEXT);
+    x += measure_text(&frame_str) + 6;
+    ui.separator_v(x, rect.y + 3, rect.h - 6);
+    x += 6;
+
+    ui.buf.draw_text(x, ty, &layer, COL_TEXT);
+    x += measure_text(&layer) + 6;
+    ui.separator_v(x, rect.y + 3, rect.h - 6);
+    x += 6;
+
     let tool_str = tool_label(active_tool);
     ui.buf.draw_text(x, ty, tool_str, COL_TEXT);
     x += measure_text(tool_str) + 6;
@@ -67,7 +85,8 @@ pub fn show_status_bar(
             ui.buf.draw_text(x, ty, &s, COL_STATUS_OK);
             let r = Rect::new(x, rect.y + 2, measure_text(&s), rect.h - 4);
             if ui.hovered(r) {
-                ui.set_tooltip(format!("MCP HTTP/SSE: http://127.0.0.1:{}", port));
+                ui.set_tooltip(format!("MCP HTTP/SSE: http://127.0.0.1:{}
+{}", port, CLAUDE_TIER_NOTICE));
             }
             x += measure_text(&s) + 8;
         }
@@ -98,22 +117,11 @@ pub fn show_status_bar(
         return;
     }
 
-    // Right-aligned Claude Free/Pro tier notice (falls back to compact form on narrow widths)
-    let notice_w = measure_text(CLAUDE_TIER_NOTICE);
-    let right_x = rect.right() - notice_w - 6;
-    if right_x >= x + 6 {
-        ui.buf.draw_text(right_x, ty, CLAUDE_TIER_NOTICE, COL_TEXT_DIM);
-    } else {
-        let short = "Claude Free MCP · Pro recommended";
-        let sw = measure_text(short);
-        let sx = rect.right() - sw - 6;
-        if sx >= x + 4 {
-            ui.buf.draw_text(sx, ty, short, COL_TEXT_DIM);
-            let r = Rect::new(sx, rect.y + 2, sw, rect.h - 4);
-            if ui.hovered(r) {
-                ui.set_tooltip(CLAUDE_TIER_NOTICE);
-            }
-        }
+    // Right side: keyboard hints.
+    let hint = "Ctrl+N new  Ctrl+O open  Ctrl+S save  Ctrl+E export  Alt+click pick";
+    let hx = rect.right() - measure_text(hint) - 6;
+    if hx >= x + 6 {
+        ui.buf.draw_text(hx, ty, hint, COL_TEXT_DIM);
     }
 
     ui.buf.set_clip(prev_clip);

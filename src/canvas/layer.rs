@@ -7,6 +7,24 @@ pub struct Layer {
     pub name: String,
     pub visible: bool,
     pub pixels: Vec<RgbaColor>,
+    /// 0..=255, applied when compositing.
+    #[serde(default = "full_opacity")]
+    pub opacity: u8,
+    /// Locked layers ignore the drawing tools.
+    #[serde(default)]
+    pub locked: bool,
+}
+
+fn full_opacity() -> u8 {
+    255
+}
+
+/// Scale a color's alpha by a layer opacity.
+pub fn with_opacity(c: RgbaColor, opacity: u8) -> RgbaColor {
+    if opacity == 255 {
+        return c;
+    }
+    RgbaColor { a: ((c.a as u32 * opacity as u32 + 127) / 255) as u8, ..c }
 }
 
 impl Layer {
@@ -16,6 +34,8 @@ impl Layer {
             name: name.into(),
             visible: true,
             pixels: vec![fill; len],
+            opacity: 255,
+            locked: false,
         }
     }
 

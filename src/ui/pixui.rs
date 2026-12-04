@@ -4,6 +4,7 @@ use crate::canvas::RgbaColor;
 
 use super::font::{draw_text_into, measure_text, CHAR_ADVANCE, GLYPH_H};
 use super::skin::{
+    COL_SELECTION,
     icon_bitmap, IconKind, PatchKind, SkinAtlas, COL_ACCENT_GOLD, COL_BTN_DISABLED_TEXT,
     COL_OUTLINE, COL_PANEL_HI, COL_PANEL_SH, COL_TEXT, COL_TEXT_DARK, COL_TEXT_DIM,
     COL_TEXT_SHADOW, COL_TOOLTIP_BG, COL_TOOLTIP_BORDER, COL_WELL_BG,
@@ -238,6 +239,14 @@ pub enum SimpleKey {
     Enter,
     Escape,
     Space,
+    Tab,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
     Char(char),
 }
 
@@ -257,6 +266,7 @@ pub struct InputState {
     pub scroll_y: f32,
     pub ctrl: bool,
     pub shift: bool,
+    pub alt: bool,
     pub space_down: bool,
     pub space_pressed: bool,
     pub space_released: bool,
@@ -281,6 +291,7 @@ impl Default for InputState {
             scroll_y: 0.0,
             ctrl: false,
             shift: false,
+            alt: false,
             space_down: false,
             space_pressed: false,
             space_released: false,
@@ -336,6 +347,43 @@ pub struct PixUi<'a> {
     pub tooltip: Option<(i32, i32, String)>,
     pub modal_blocking: bool,
     pub start_time: Instant,
+    /// Caret, selection and Tab-order state shared by all text inputs.
+    pub text: &'a mut TextEditState,
+}
+
+/// Editing state for the focused text input (only one is focused at a time).
+#[derive(Clone, Debug, Default)]
+pub struct TextEditState {
+    /// Caret position in characters.
+    pub caret: usize,
+    /// Other end of the selection; equal to `caret` when nothing is selected.
+    pub anchor: usize,
+    /// Input that had focus last frame, to detect newly focused inputs.
+    pub last_focus: Option<&'static str>,
+    /// Inputs drawn this pass (unblocked ones), in order, for Tab navigation.
+    pub order: Vec<&'static str>,
+    /// Set when Tab / Shift+Tab was pressed in an input: (from, backwards).
+    pub tab_request: Option<(&'static str, bool)>,
+    dragging: bool,
+    scroll: i32,
+}
+
+impl TextEditState {
+    /// Move focus to the next (or previous) input after a Tab press.
+    pub fn resolve_tab(&mut self, focused: &mut Option<&'static str>) {
+        let Some((from, back)) = self.tab_request.take() else { return };
+        if self.order.is_empty() {
+            return;
+        }
+        let n = self.order.len();
+        let next = match self.order.iter().position(|id| *id == from) {
+            Some(i) if back => self.order[(i + n - 1) % n],
+            Some(i) => self.order[(i + 1) % n],
+            None => self.order[0],
+        };
+        *focused = Some(next);
+        self.last_focus = None;
+    }
 }
 
 impl<'a> PixUi<'a> {
@@ -532,12 +580,16 @@ impl<'a> PixUi<'a> {
         max_len: usize,
     ) -> TextInputResp {
         let hov = self.hovered(rect);
+        let clicked_here = hov && self.input.left_pressed;
         if self.input.left_pressed {
             if hov {
                 *self.focused_input = Some(id);
             } else if *self.focused_input == Some(id) {
                 *self.focused_input = None;
             }
+        }
+        if !self.modal_blocking {
+            self.text.order.push(id);
         }
 
         let focused = *self.focused_input == Some(id);
@@ -546,63 +598,245 @@ impl<'a> PixUi<'a> {
             committed: false,
             focused,
         };
+        let inner = rect.inset(3);
 
-        if focused {
-            if self.input.key_pressed(SimpleKey::Backspace) && !text.is_empty() {
-                text.pop();
-                resp.changed = true;
+        if !focused {
+            if self.text.last_focus == Some(id) {
+                self.text.last_focus = None;
             }
-            for &ch in &self.input.typed_chars {
-                if !ch.is_control() && text.len() < max_len {
-                    text.push(ch);
+        } else {
+            let st = &mut *self.text;
+            let n = text.chars().count();
+            let origin = inner.x + 1 - st.scroll;
+            let mouse_caret = |mx: i32| -> usize {
+                (((mx - origin) + CHAR_ADVANCE / 2) / CHAR_ADVANCE).clamp(0, n as i32) as usize
+            };
+
+            let newly = st.last_focus != Some(id);
+            if newly {
+                st.last_focus = Some(id);
+                st.scroll = 0;
+                if clicked_here {
+                    st.caret = mouse_caret(self.input.mouse_x);
+                    st.anchor = st.caret;
+                    st.dragging = true;
+                } else {
+                    // Focused from the keyboard (Tab, dialog opening): select everything.
+                    st.anchor = 0;
+                    st.caret = n;
+                }
+            } else if clicked_here {
+                st.caret = mouse_caret(self.input.mouse_x);
+                if !self.input.shift {
+                    st.anchor = st.caret;
+                }
+                st.dragging = true;
+            }
+            if st.dragging {
+                if self.input.left_down {
+                    st.caret = mouse_caret(self.input.mouse_x);
+                } else {
+                    st.dragging = false;
+                }
+            }
+            st.caret = st.caret.min(n);
+            st.anchor = st.anchor.min(n);
+
+            let shift = self.input.shift;
+            let ctrl = self.input.ctrl;
+            let mut chars: Vec<char> = text.chars().collect();
+            let mut edited = false;
+
+            fn sel(st: &TextEditState) -> (usize, usize) {
+                (st.caret.min(st.anchor), st.caret.max(st.anchor))
+            }
+            fn delete_sel(st: &mut TextEditState, chars: &mut Vec<char>) -> bool {
+                let (a, b) = sel(st);
+                if a == b {
+                    return false;
+                }
+                chars.drain(a..b);
+                st.caret = a;
+                st.anchor = a;
+                true
+            }
+            fn insert(st: &mut TextEditState, chars: &mut Vec<char>, s: &str, max_len: usize) -> bool {
+                let mut any = false;
+                for ch in s.chars().filter(|c| !c.is_control()) {
+                    if chars.len() >= max_len {
+                        break;
+                    }
+                    chars.insert(st.caret, ch);
+                    st.caret += 1;
+                    any = true;
+                }
+                st.anchor = st.caret;
+                any
+            }
+            // Jump to the next word boundary (Ctrl+Left / Ctrl+Right).
+            fn word(chars: &[char], from: usize, right: bool) -> usize {
+                let mut i = from;
+                if right {
+                    while i < chars.len() && !chars[i].is_alphanumeric() { i += 1; }
+                    while i < chars.len() && chars[i].is_alphanumeric() { i += 1; }
+                } else {
+                    while i > 0 && !chars[i - 1].is_alphanumeric() { i -= 1; }
+                    while i > 0 && chars[i - 1].is_alphanumeric() { i -= 1; }
+                }
+                i
+            }
+
+            for &key in &self.input.keys_pressed {
+                let len = chars.len();
+                match key {
+                    SimpleKey::Left | SimpleKey::Right => {
+                        let right = key == SimpleKey::Right;
+                        let (a, b) = sel(st);
+                        st.caret = if a != b && !shift {
+                            if right { b } else { a }
+                        } else if ctrl {
+                            word(&chars, st.caret, right)
+                        } else if right {
+                            (st.caret + 1).min(len)
+                        } else {
+                            st.caret.saturating_sub(1)
+                        };
+                        if !shift {
+                            st.anchor = st.caret;
+                        }
+                    }
+                    SimpleKey::Home | SimpleKey::Up => {
+                        st.caret = 0;
+                        if !shift {
+                            st.anchor = 0;
+                        }
+                    }
+                    SimpleKey::End | SimpleKey::Down => {
+                        st.caret = len;
+                        if !shift {
+                            st.anchor = len;
+                        }
+                    }
+                    SimpleKey::Backspace => {
+                        if !delete_sel(st, &mut chars) && st.caret > 0 {
+                            let from = if ctrl { word(&chars, st.caret, false) } else { st.caret - 1 };
+                            chars.drain(from..st.caret);
+                            st.caret = from;
+                            st.anchor = from;
+                        }
+                        edited = true;
+                    }
+                    SimpleKey::Delete => {
+                        if !delete_sel(st, &mut chars) && st.caret < len {
+                            let to = if ctrl { word(&chars, st.caret, true) } else { st.caret + 1 };
+                            chars.drain(st.caret..to);
+                        }
+                        edited = true;
+                    }
+                    SimpleKey::Char(c) if ctrl => match c.to_ascii_lowercase() {
+                        'a' => {
+                            st.anchor = 0;
+                            st.caret = len;
+                        }
+                        'c' | 'x' => {
+                            let (a, b) = sel(st);
+                            if a != b {
+                                let s: String = chars[a..b].iter().collect();
+                                if let Ok(mut cb) = arboard::Clipboard::new() {
+                                    let _ = cb.set_text(s);
+                                }
+                                if c.to_ascii_lowercase() == 'x' {
+                                    delete_sel(st, &mut chars);
+                                    edited = true;
+                                }
+                            }
+                        }
+                        'v' => {
+                            let pasted = arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok());
+                            if let Some(s) = pasted {
+                                delete_sel(st, &mut chars);
+                                let one_line = s.lines().next().unwrap_or("").trim().to_string();
+                                insert(st, &mut chars, &one_line, max_len);
+                                edited = true;
+                            }
+                        }
+                        _ => {}
+                    },
+                    SimpleKey::Enter => {
+                        resp.committed = true;
+                    }
+                    SimpleKey::Escape => {}
+                    SimpleKey::Tab => {
+                        st.tab_request = Some((id, shift));
+                    }
+                    _ => {}
+                }
+            }
+            if !self.input.typed_chars.is_empty() {
+                let typed: String = self.input.typed_chars.iter().collect();
+                delete_sel(st, &mut chars);
+                insert(st, &mut chars, &typed, max_len);
+                edited = true;
+            }
+
+            if edited {
+                let new_text: String = chars.iter().collect();
+                if new_text != *text {
+                    *text = new_text;
                     resp.changed = true;
                 }
             }
-            if self.input.key_pressed(SimpleKey::Enter) {
-                resp.committed = true;
-                *self.focused_input = None;
-                resp.focused = false;
+            let n = text.chars().count();
+            st.caret = st.caret.min(n);
+            st.anchor = st.anchor.min(n);
+
+            // Keep the caret in view.
+            let caret_px = st.caret as i32 * CHAR_ADVANCE;
+            if caret_px - st.scroll > inner.w - 4 {
+                st.scroll = caret_px - (inner.w - 4);
+            } else if caret_px < st.scroll {
+                st.scroll = caret_px;
             }
-            if self.input.key_pressed(SimpleKey::Escape) {
+            st.scroll = st.scroll.max(0);
+
+            if resp.committed || st.tab_request.is_some() || self.input.key_pressed(SimpleKey::Escape) {
                 *self.focused_input = None;
+                st.last_focus = None;
                 resp.focused = false;
             }
         }
 
+        // ---- draw ----
         self.buf.draw_patch(self.skin, PatchKind::Sunken, rect);
-        if focused {
+        let focused_now = *self.focused_input == Some(id);
+        if focused_now {
             self.buf.stroke_rect(rect, COL_ACCENT_GOLD);
         }
-
-        let inner = rect.inset(3);
         let prev_clip = self.buf.clip_rect();
         self.buf.set_clip(inner.intersect(prev_clip));
-
         let ty = rect.y + (rect.h - GLYPH_H) / 2;
-        if text.is_empty() && !focused {
+        if text.is_empty() && !focused_now {
             self.buf.draw_text(inner.x + 1, ty, placeholder, COL_TEXT_DIM);
         } else {
-            let text_w = measure_text(text);
-            let scroll_x = if text_w + 4 > inner.w {
-                (text_w + 4) - inner.w
-            } else {
-                0
-            };
-            self.buf
-                .draw_text(inner.x + 1 - scroll_x, ty, text, COL_TEXT);
-
-            if focused {
+            let scroll = if focused_now { self.text.scroll } else { 0 };
+            let origin = inner.x + 1 - scroll;
+            if focused_now {
+                let (a, b) = (self.text.caret.min(self.text.anchor), self.text.caret.max(self.text.anchor));
+                if a != b {
+                    let x0 = origin + a as i32 * CHAR_ADVANCE - 1;
+                    let w = (b - a) as i32 * CHAR_ADVANCE + 1;
+                    self.buf.fill_rect(Rect::new(x0, ty - 2, w, GLYPH_H + 4), COL_SELECTION);
+                }
+            }
+            self.buf.draw_text(origin, ty, text, COL_TEXT);
+            if focused_now {
                 let blink = (self.start_time.elapsed().as_millis() / 500) % 2 == 0;
-                if blink {
-                    let caret_x = inner.x + 1 - scroll_x + text_w + if text.is_empty() { 0 } else { 2 };
-                    self.buf.fill_rect(
-                        Rect::new(caret_x, ty - 1, 1, GLYPH_H + 2),
-                        COL_ACCENT_GOLD,
-                    );
+                if blink || self.text.caret != self.text.anchor {
+                    let cx = origin + self.text.caret as i32 * CHAR_ADVANCE - 1;
+                    self.buf.fill_rect(Rect::new(cx, ty - 1, 1, GLYPH_H + 2), COL_ACCENT_GOLD);
                 }
             }
         }
-
         self.buf.set_clip(prev_clip);
         resp
     }
@@ -681,5 +915,101 @@ impl<'a> PixUi<'a> {
 
     pub fn well_bg(&self) -> RgbaColor {
         COL_WELL_BG
+    }
+}
+
+#[cfg(test)]
+mod text_input_tests {
+    use super::*;
+
+    struct Harness {
+        buf: PixelBuffer,
+        skin: SkinAtlas,
+        input: InputState,
+        focused: Option<&'static str>,
+        slider: Option<&'static str>,
+        text_state: TextEditState,
+        text: String,
+    }
+
+    impl Harness {
+        fn new(text: &str) -> Self {
+            Self {
+                buf: PixelBuffer::new(200, 40),
+                skin: SkinAtlas::new(),
+                input: InputState::default(),
+                focused: Some("t"),
+                slider: None,
+                text_state: TextEditState::default(),
+                text: text.to_string(),
+            }
+        }
+        fn frame(&mut self) -> TextInputResp {
+            let mut ui = PixUi {
+                buf: &mut self.buf,
+                skin: &self.skin,
+                input: &self.input,
+                focused_input: &mut self.focused,
+                active_slider: &mut self.slider,
+                tooltip: None,
+                modal_blocking: false,
+                start_time: Instant::now(),
+                text: &mut self.text_state,
+            };
+            let r = ui.text_input("t", Rect::new(0, 0, 180, 15), &mut self.text, "", 40);
+            self.input.end_frame();
+            r
+        }
+        fn keys(&mut self, keys: &[SimpleKey]) {
+            self.input.keys_pressed.extend_from_slice(keys);
+            self.frame();
+        }
+        fn typed(&mut self, s: &str) {
+            self.input.typed_chars.extend(s.chars());
+            self.frame();
+        }
+    }
+
+    #[test]
+    fn caret_movement_selection_and_editing() {
+        let mut h = Harness::new("hello");
+        h.frame(); // keyboard focus selects all
+        assert_eq!((h.text_state.anchor, h.text_state.caret), (0, 5));
+        h.keys(&[SimpleKey::End, SimpleKey::Left, SimpleKey::Left]);
+        h.typed("X");
+        assert_eq!(h.text, "helXlo");
+
+        // Shift+Home selects back to the start, typing replaces the selection.
+        h.input.shift = true;
+        h.keys(&[SimpleKey::Home]);
+        h.input.shift = false;
+        h.typed("Y");
+        assert_eq!(h.text, "Ylo");
+
+        // Delete removes the character after the caret; Backspace the one before.
+        h.keys(&[SimpleKey::Delete]);
+        assert_eq!(h.text, "Yo");
+        h.keys(&[SimpleKey::End, SimpleKey::Backspace]);
+        assert_eq!(h.text, "Y");
+
+        // Ctrl+A then typing replaces everything.
+        h.input.ctrl = true;
+        h.keys(&[SimpleKey::Char('a')]);
+        h.input.ctrl = false;
+        h.typed("64");
+        assert_eq!(h.text, "64");
+    }
+
+    #[test]
+    fn tab_requests_next_input_and_releases_focus() {
+        let mut h = Harness::new("32");
+        h.frame();
+        h.keys(&[SimpleKey::Tab]);
+        assert_eq!(h.focused, None);
+        assert_eq!(h.text_state.tab_request, Some(("t", false)));
+        h.text_state.order = vec!["t", "u"];
+        let mut f = None;
+        h.text_state.resolve_tab(&mut f);
+        assert_eq!(f, Some("u"));
     }
 }

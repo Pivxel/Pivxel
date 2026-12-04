@@ -330,6 +330,131 @@ pub fn export_gif_file(doc: &CanvasDocument, scale: u32, path: &Path) -> Result<
     Ok(info)
 }
 
+
+/// Largest cursor side Windows accepts in a .cur file.
+pub const MAX_CURSOR_SIDE: u32 = 256;
+
+/// Encode one RGBA image as a Windows `.cur` file: a 32-bit BGRA bitmap
+/// (alpha kept) plus a 1-bit AND mask, with the click point at `hot`.
+pub fn encode_cur(width: u32, height: u32, rgba: &[u8], hot: (u32, u32)) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || width > MAX_CURSOR_SIDE || height > MAX_CURSOR_SIDE {
+        return Err(format!(
+            "Cursor must be 1..={} px per side, got {}x{} (lower the scale)",
+            MAX_CURSOR_SIDE, width, height
+        ));
+    }
+    if rgba.len() != (width * height * 4) as usize {
+        return Err("RGBA byte length does not match cursor size".to_string());
+    }
+    if hot.0 >= width || hot.1 >= height {
+        return Err(format!("Hotspot {},{} is outside the {}x{} cursor", hot.0, hot.1, width, height));
+    }
+    let (w, h) = (width as usize, height as usize);
+    let xor_len = w * h * 4;
+    let mask_stride = w.div_ceil(32) * 4;
+    let and_len = mask_stride * h;
+    let dib_len = 40 + xor_len + and_len;
+
+    let mut out = Vec::with_capacity(22 + dib_len);
+    // ICONDIR: reserved, type 2 = cursor, one image
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    // Directory entry (256 is stored as 0)
+    out.push((width % 256) as u8);
+    out.push((height % 256) as u8);
+    out.push(0); // color count
+    out.push(0); // reserved
+    out.extend_from_slice(&(hot.0 as u16).to_le_bytes());
+    out.extend_from_slice(&(hot.1 as u16).to_le_bytes());
+    out.extend_from_slice(&(dib_len as u32).to_le_bytes());
+    out.extend_from_slice(&22u32.to_le_bytes());
+    // BITMAPINFOHEADER (height counts the XOR and AND halves)
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&((height * 2) as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&((xor_len + and_len) as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    // Pixels, bottom-up BGRA
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            out.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
+        }
+    }
+    // AND mask, bottom-up: 1 = transparent
+    for y in (0..h).rev() {
+        let mut row = vec![0u8; mask_stride];
+        for x in 0..w {
+            if rgba[(y * w + x) * 4 + 3] == 0 {
+                row[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+        out.extend_from_slice(&row);
+    }
+    Ok(out)
+}
+
+/// Export one frame as a `.cur`. `hotspot` is in sprite pixels; it lands on
+/// the middle of that pixel after scaling.
+pub fn export_cur_bytes(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    scale: u32,
+    hotspot: (u32, u32),
+) -> Result<Vec<u8>, String> {
+    if hotspot.0 >= doc.width || hotspot.1 >= doc.height {
+        return Err(format!(
+            "Hotspot {},{} is outside the {}x{} sprite",
+            hotspot.0, hotspot.1, doc.width, doc.height
+        ));
+    }
+    let scale = scale.max(1);
+    if doc.width * scale > MAX_CURSOR_SIDE || doc.height * scale > MAX_CURSOR_SIDE {
+        return Err(format!(
+            "Cursor would be {}x{}; Windows cursors max out at {} px (lower the scale)",
+            doc.width * scale,
+            doc.height * scale,
+            MAX_CURSOR_SIDE
+        ));
+    }
+    let composited = doc.composite_frame(frame_idx)?;
+    let (w, h, rgba) = scale_nearest(&composited, doc.width, doc.height, scale)?;
+    let hot = (hotspot.0 * scale + scale / 2, hotspot.1 * scale + scale / 2);
+    encode_cur(w, h, &rgba, hot)
+}
+
+pub fn export_cur_file(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    scale: u32,
+    hotspot: (u32, u32),
+    path: &Path,
+) -> Result<(), String> {
+    let bytes = export_cur_bytes(doc, frame_idx, scale, hotspot)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("Failed to write cursor: {}", e))
+}
+
+/// Parse "x,y" (also "x y" or "x;y").
+pub fn parse_hotspot(s: &str) -> Option<(u32, u32)> {
+    let mut it = s.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|p| !p.is_empty());
+    let x = it.next()?.trim().parse().ok()?;
+    let y = it.next()?.trim().parse().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,5 +528,31 @@ mod gif_tests {
         let last = ((7 * 8) + 7) * 4;
         assert_eq!(&f1.buffer[last..last + 4], &[20, 60, 230, 255]);
         assert!(dec.read_next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn cur_export_layout_hotspot_and_mask() {
+        let mut doc = CanvasDocument::new_canvas(3, 2, RgbaColor::TRANSPARENT).unwrap();
+        doc.set_pixel(0, 0, RgbaColor::rgb(10, 20, 30));
+        let cur = export_cur_bytes(&doc, 0, 2, (0, 1)).unwrap();
+        // Header: type 2, one image, 6x4, hotspot at the middle of pixel (0,1) -> (1,3)
+        assert_eq!(&cur[0..6], &[0, 0, 2, 0, 1, 0]);
+        assert_eq!((cur[6], cur[7]), (6, 4));
+        assert_eq!(u16::from_le_bytes([cur[10], cur[11]]), 1);
+        assert_eq!(u16::from_le_bytes([cur[12], cur[13]]), 3);
+        let dib_len = u32::from_le_bytes(cur[14..18].try_into().unwrap()) as usize;
+        assert_eq!(cur.len(), 22 + dib_len);
+        // Top-left pixel is stored in the last XOR row (bottom-up), as BGRA
+        let xor = 22 + 40;
+        let top_row = xor + 3 * 6 * 4;
+        assert_eq!(&cur[top_row..top_row + 4], &[30, 20, 10, 255]);
+        // AND mask: top row has two opaque pixels then four transparent ones
+        let and = xor + 6 * 4 * 4;
+        assert_eq!(cur[and + 3 * 4], 0b0011_1100);
+        assert_eq!(cur[and], 0b1111_1100);
+        assert!(export_cur_bytes(&doc, 0, 1, (3, 0)).is_err());
+        assert!(export_cur_bytes(&doc, 0, 100, (0, 0)).is_err());
+        assert_eq!(parse_hotspot(" 4, 7 "), Some((4, 7)));
+        assert_eq!(parse_hotspot("4"), None);
     }
 }

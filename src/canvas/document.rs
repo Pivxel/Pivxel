@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use super::layer::{blend_over, Frame, Layer};
+use super::layer::{blend_over, with_opacity, Frame, Layer};
 use super::palette::{Palette, RgbaColor};
 
 pub const MIN_CANVAS_SIZE: u32 = 1;
@@ -385,8 +385,35 @@ impl CanvasDocument {
                 self.active_layer = self.active_layer.min(self.frames[0].layers.len() - 1);
                 Ok(format!("Deleted layer '{}'", trimmed_name))
             }
+            "lock" | "unlock" | "toggle_lock" => {
+                let idx = self.frames[0]
+                    .layers
+                    .iter()
+                    .position(|l| l.name == trimmed_name)
+                    .ok_or_else(|| format!("Layer '{}' not found", trimmed_name))?;
+                let locked = match normalized.as_str() {
+                    "lock" => true,
+                    "unlock" => false,
+                    _ => !self.frames[0].layers[idx].locked,
+                };
+                for frame in &mut self.frames {
+                    frame.layers[idx].locked = locked;
+                }
+                Ok(format!("Layer '{}' {}", trimmed_name, if locked { "locked" } else { "unlocked" }))
+            }
             _ => Err(format!("Unsupported layer action: '{}'", action.trim())),
         }
+    }
+
+    /// Set a layer's opacity (0..=255) on every frame.
+    pub fn set_layer_opacity(&mut self, idx: usize, opacity: u8) -> Result<(), String> {
+        if idx >= self.frames[0].layers.len() {
+            return Err(format!("Layer index {} out of range", idx));
+        }
+        for frame in &mut self.frames {
+            frame.layers[idx].opacity = opacity;
+        }
+        Ok(())
     }
 
     pub fn add_frame(&mut self) {
@@ -396,6 +423,8 @@ impl CanvasDocument {
             .map(|l| Layer {
                 name: l.name.clone(),
                 visible: l.visible,
+                opacity: l.opacity,
+                locked: l.locked,
                 pixels: vec![
                     RgbaColor::TRANSPARENT;
                     (self.width as usize).saturating_mul(self.height as usize)
@@ -447,7 +476,7 @@ impl CanvasDocument {
         let mut out = RgbaColor::TRANSPARENT;
         for layer in &self.frames[frame_idx].layers {
             if layer.visible {
-                out = blend_over(out, layer.pixels[idx]);
+                out = blend_over(out, with_opacity(layer.pixels[idx], layer.opacity));
             }
         }
         Some(out)
@@ -468,7 +497,7 @@ impl CanvasDocument {
                 continue;
             }
             for (dst, &src) in out.iter_mut().zip(layer.pixels.iter()) {
-                *dst = blend_over(*dst, src);
+                *dst = blend_over(*dst, with_opacity(src, layer.opacity));
             }
         }
         Ok(out)

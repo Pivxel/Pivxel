@@ -1,5 +1,6 @@
 pub mod canvas_view;
 pub mod color_wheel;
+pub mod cursors;
 pub mod export_modal;
 pub mod font;
 pub mod home;
@@ -52,6 +53,8 @@ pub struct CanvasViewportState {
     pub pan: Vec2,
     pub zoom: f32,
     pub show_grid: bool,
+    /// Show the previous (red) and next (blue) frames faintly behind this one.
+    pub onion_skin: bool,
     pub hovered_pixel: Option<(i32, i32)>,
     pub needs_fit: bool,
 }
@@ -62,6 +65,7 @@ impl Default for CanvasViewportState {
             pan: Vec2::ZERO,
             zoom: 8.0,
             show_grid: true,
+            onion_skin: false,
             hovered_pixel: None,
             needs_fit: true,
         }
@@ -153,6 +157,7 @@ pub enum ExportMode {
     SingleFrame,
     SpriteSheet,
     Gif,
+    Cursor,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +167,8 @@ pub struct ExportModalState {
     pub scale: u32,
     pub columns_input: String,
     pub path_input: String,
+    /// Cursor click point in sprite pixels, as "x,y".
+    pub hotspot_input: String,
     pub status: Option<Result<String, String>>,
 }
 
@@ -173,6 +180,7 @@ impl Default for ExportModalState {
             scale: 4,
             columns_input: String::new(),
             path_input: "sprite.png".to_string(),
+            hotspot_input: "0,0".to_string(),
             status: None,
         }
     }
@@ -191,5 +199,10 @@ pub fn tool_label(tool: ToolKind) -> &'static str {
         ToolKind::Eraser => "Eraser",
         ToolKind::Eyedropper => "Eyedropper",
         ToolKind::BucketFill => "Bucket",
+        ToolKind::Line => "Line",
+        ToolKind::Rect => "Rectangle",
+        ToolKind::Ellipse => "Ellipse",
+        ToolKind::Select => "Select",
+        ToolKind::Move => "Move",
     }
 }

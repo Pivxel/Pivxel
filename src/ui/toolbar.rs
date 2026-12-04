@@ -47,6 +47,11 @@ pub fn show_toolbar(
         (ToolKind::Eraser, IconKind::Eraser, "Eraser (E)"),
         (ToolKind::Eyedropper, IconKind::Eyedropper, "Eyedropper (I)"),
         (ToolKind::BucketFill, IconKind::Bucket, "Bucket Fill (G)"),
+        (ToolKind::Line, IconKind::Line, "Line (L)  Shift: snap to 45 degrees"),
+        (ToolKind::Rect, IconKind::Rect, "Rectangle (U)  Shift: square, Ctrl: filled"),
+        (ToolKind::Ellipse, IconKind::Ellipse, "Ellipse (O)  Shift: circle, Ctrl: filled"),
+        (ToolKind::Select, IconKind::Select, "Select (M)  Ctrl+A all, Esc clears"),
+        (ToolKind::Move, IconKind::Move, "Move (V)  Drag or arrow keys"),
     ];
     for (kind, icon, tip) in tools {
         if ui.button(
@@ -134,6 +139,18 @@ pub fn show_toolbar(
         Some("Toggle 1x1 Pixel Grid"),
     ) {
         viewport.show_grid = !viewport.show_grid;
+    }
+    x += 20;
+
+    if ui.button(
+        Rect::new(x, y, 18, h),
+        "",
+        Some(IconKind::Onion),
+        viewport.onion_skin,
+        true,
+        Some("Onion Skin: show previous (red) and next (blue) frames"),
+    ) {
+        viewport.onion_skin = !viewport.onion_skin;
     }
     x += 20;
 

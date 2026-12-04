@@ -169,6 +169,17 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required": ["path"] }
         }),
         json!({
+            "name": "export_cur",
+            "description": "Export a frame as a Windows .cur mouse cursor (32-bit with alpha). hotspot_x/hotspot_y is the pixel that clicks, in sprite pixels (0,0 = top-left, e.g. an arrow tip). Scaled size must stay within 256x256; 16x16 at scale 2 is the usual 32x32 cursor.",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string" },
+                "hotspot_x": { "type": "integer", "minimum": 0, "default": 0 },
+                "hotspot_y": { "type": "integer", "minimum": 0, "default": 0 },
+                "scale": { "type": "integer", "minimum": 1, "maximum": 8, "default": 2 },
+                "frame_index": { "type": "integer", "minimum": 0 }
+            }, "required": ["path"] }
+        }),
+        json!({
             "name": "lint",
             "description": "Check for pixel-art mistakes: stray pixels, single-pixel specks, L-shaped double corners in 1px lines, semi-transparent pixels, near-duplicate colors and (optionally) colors outside the palette. Returns coordinates and a hint for each.",
             "inputSchema": { "type": "object", "properties": {
@@ -199,6 +210,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "replace_color" => replace_color(args, state),
         "color_ramp" => color_ramp(args, state),
         "export_gif" => export_gif(args, state),
+        "export_cur" => export_cur(args, state),
         "lint" => lint_tool(args, state),
         _ => return None,
     })
@@ -644,6 +656,44 @@ fn export_gif(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResul
                 "colors": i.colors,
                 "exact_colors": i.exact_colors,
                 "frame_delay_ms": i.delay_cs as u32 * 10
+            }).to_string()),
+            false,
+        )),
+        Err(e) => Ok((tool_err(e), false)),
+    }
+}
+
+fn export_cur(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let path = req_str(args, "path")?;
+    if path.trim().is_empty() {
+        return Ok((tool_err("Export path cannot be empty".into()), false));
+    }
+    let opt_u32 = |key: &str, default: u32| -> Result<u32, (i64, String)> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(_) => req_non_negative_u32(args, key),
+        }
+    };
+    let scale = opt_u32("scale", 2)?;
+    if !(1..=8).contains(&scale) {
+        return Ok((tool_err("Scale must be between 1 and 8".into()), false));
+    }
+    let hot = (opt_u32("hotspot_x", 0)?, opt_u32("hotspot_y", 0)?);
+    let g = lock(state)?;
+    let frame = match args.get("frame_index") {
+        None | Some(Value::Null) => g.doc.active_frame,
+        Some(_) => req_non_negative_u32(args, "frame_index")? as usize,
+    };
+    if frame >= g.doc.frames.len() {
+        return Ok((tool_err(format!("frame_index {} out of range (0..{})", frame, g.doc.frames.len())), false));
+    }
+    match crate::export::export_cur_file(&g.doc, frame, scale, hot, Path::new(path)) {
+        Ok(()) => Ok((
+            tool_ok(json!({
+                "path": path,
+                "size": [g.doc.width * scale, g.doc.height * scale],
+                "frame": frame,
+                "hotspot_px": [hot.0 * scale + scale / 2, hot.1 * scale + scale / 2]
             }).to_string()),
             false,
         )),

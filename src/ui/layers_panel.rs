@@ -1,7 +1,7 @@
 use crate::canvas::{SharedStudioState, ToolController};
 
 use super::pixui::{PixUi, Rect};
-use super::skin::{IconKind, COL_ACCENT_GOLD, COL_STATUS_ERR};
+use super::skin::{IconKind, COL_ACCENT_GOLD, COL_STATUS_ERR, COL_TEXT, COL_TEXT_DIM};
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_layers_panel(
@@ -18,10 +18,10 @@ pub fn show_layers_panel(
     let (layers, active_layer) = {
         let guard = shared_state.lock().expect("studio state lock");
         let frame = &guard.doc.frames[guard.doc.active_frame];
-        let info: Vec<(String, bool)> = frame
+        let info: Vec<(String, bool, bool, u8)> = frame
             .layers
             .iter()
-            .map(|l| (l.name.clone(), l.visible))
+            .map(|l| (l.name.clone(), l.visible, l.locked, l.opacity))
             .collect();
         (info, guard.doc.active_layer)
     };
@@ -71,7 +71,8 @@ pub fn show_layers_panel(
     }
 
     let del_h = 16;
-    let well_h = (rect.bottom() - list_top - del_h - 10).max(24);
+    let opacity_h = 18;
+    let well_h = (rect.bottom() - list_top - del_h - opacity_h - 10).max(24);
     let well = Rect::new(rect.x + 5, list_top, rect.w - 10, well_h);
     ui.sunken(well);
 
@@ -89,9 +90,10 @@ pub fn show_layers_panel(
 
     let mut select_name: Option<String> = None;
     let mut toggle_name: Option<String> = None;
+    let mut lock_name: Option<String> = None;
 
     // Render top-most layer at the top of the stack.
-    for (row_idx, (idx, (name, visible))) in layers.iter().enumerate().rev().enumerate() {
+    for (row_idx, (idx, (name, visible, locked, _))) in layers.iter().enumerate().rev().enumerate() {
         let is_active = idx == active_layer;
         let iy = inner.y + (row_idx as i32) * (item_h + 2) - *scroll_y;
         if iy + item_h < inner.y || iy > inner.bottom() {
@@ -115,7 +117,19 @@ pub fn show_layers_panel(
             toggle_name = Some(name.clone());
         }
 
-        let name_rect = Rect::new(eye_rect.right() + 2, iy, inner.w - 18, item_h);
+        let lock_rect = Rect::new(eye_rect.right() + 2, iy, 16, item_h);
+        if ui.button(
+            lock_rect,
+            "",
+            Some(if *locked { IconKind::Lock } else { IconKind::Unlock }),
+            *locked,
+            true,
+            Some(if *locked { "Unlock layer" } else { "Lock layer (blocks drawing)" }),
+        ) {
+            lock_name = Some(name.clone());
+        }
+
+        let name_rect = Rect::new(lock_rect.right() + 2, iy, inner.w - 36, item_h);
         if ui.button(name_rect, name, None, is_active, true, None) {
             select_name = Some(name.clone());
         }
@@ -123,9 +137,31 @@ pub fn show_layers_panel(
 
     ui.buf.set_clip(prev_clip);
 
-    let active_name = layers.get(active_layer).map(|(n, _)| n.clone());
+    // Opacity of the active layer
+    let op_y = well.bottom() + 4;
+    ui.buf.draw_text(rect.x + 6, op_y + 4, "Op", COL_TEXT);
+    if let Some((_, _, _, opacity)) = layers.get(active_layer) {
+        let mut pct = (*opacity as u32 * 100 + 127) / 255;
+        let slider_rect = Rect::new(rect.x + 20, op_y, rect.w - 50, 15);
+        let pressed = ui.input.left_pressed && ui.hovered(slider_rect);
+        if pressed {
+            // One undo step per drag.
+            let mut guard = shared_state.lock().expect("studio state lock");
+            let snap = guard.doc.clone();
+            guard.history.push(snap);
+        }
+        if ui.slider_u32("layer_opacity", slider_rect, &mut pct, 0, 100) {
+            tool_ctrl.abort_stroke();
+            let mut guard = shared_state.lock().expect("studio state lock");
+            let _ = guard.doc.set_layer_opacity(active_layer, ((pct * 255 + 50) / 100) as u8);
+            guard.revision += 1;
+        }
+        ui.buf.draw_text(slider_rect.right() + 3, op_y + 4, &format!("{}%", pct), COL_TEXT_DIM);
+    }
+
+    let active_name = layers.get(active_layer).map(|(n, ..)| n.clone());
     let can_delete = layers.len() > 1 && active_name.is_some();
-    let del_rect = Rect::new(rect.x + 5, well.bottom() + 4, rect.w - 10, del_h);
+    let del_rect = Rect::new(rect.x + 5, op_y + opacity_h, rect.w - 10, del_h);
     if ui.button(
         del_rect,
         "Delete Layer",
@@ -148,6 +184,16 @@ pub fn show_layers_panel(
         tool_ctrl.abort_stroke();
         let mut guard = shared_state.lock().expect("studio state lock");
         if let Err(e) = guard.apply_manage_layer("select", &name) {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+
+    if let Some(name) = lock_name {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_manage_layer("toggle_lock", &name) {
             *layer_error = Some(e);
         } else {
             *layer_error = None;

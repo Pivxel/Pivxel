@@ -64,7 +64,7 @@ pub fn load_png_as_document(path: &Path) -> Result<CanvasDocument, String> {
         .map_err(|_| format!("Image is {}x{}; Pivxel sprites can be at most 512x512", w, h))?;
     let mut doc = CanvasDocument::new_canvas(w, h, RgbaColor::TRANSPARENT)?;
     doc.frames = vec![Frame {
-        layers: vec![Layer { name: "Layer 1".into(), visible: true, pixels }],
+        layers: vec![Layer { pixels, ..Layer::new("Layer 1", 0, 0, RgbaColor::TRANSPARENT) }],
     }];
     Ok(doc)
 }
