@@ -10,6 +10,14 @@
 
 <sub>The frog was drawn and animated by Claude through Pivxel's MCP tools: 32×40, 12 colors, six frames of squash-and-stretch, exported straight from Pivxel as a GIF.</sub>
 
+<p align="center">
+  <img src="ExampleAssets/koala.png" alt="Koala holding a eucalyptus leaf, drawn by Claude in Pivxel" width="128">
+  <img src="ExampleAssets/Sloth.png" alt="Sloth hanging from a branch, drawn by Claude in Pivxel" width="128">
+  <img src="ExampleAssets/sprite.png" alt="Frog with a lily-pad hat, drawn by Claude in Pivxel" width="128">
+</p>
+
+<sub>More sprites Claude drew in Pivxel. The editable `.pivxel` projects are in [`ExampleAssets`](ExampleAssets): open them with File → Open.</sub>
+
 ## Real pixel art, not "pixel-art style"
 
 AI image generators paint pictures that only *look* like pixel art. Up close the "pixels" are different sizes, edges are blurred, there are hundreds of near-identical colors, and nothing lines up with a grid, so you can't drop it into a game.
