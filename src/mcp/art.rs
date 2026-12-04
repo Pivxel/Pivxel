@@ -161,6 +161,14 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required": ["hex"] }
         }),
         json!({
+            "name": "export_gif",
+            "description": "Export all frames as a looping animated GIF (frame delay from the document FPS). Keeps exact colors up to 255; pixels under 50% alpha become transparent.",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string" },
+                "scale": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 }
+            }, "required": ["path"] }
+        }),
+        json!({
             "name": "lint",
             "description": "Check for pixel-art mistakes: stray pixels, single-pixel specks, L-shaped double corners in 1px lines, semi-transparent pixels, near-duplicate colors and (optionally) colors outside the palette. Returns coordinates and a hint for each.",
             "inputSchema": { "type": "object", "properties": {
@@ -190,6 +198,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "outline" => outline(args, state),
         "replace_color" => replace_color(args, state),
         "color_ramp" => color_ramp(args, state),
+        "export_gif" => export_gif(args, state),
         "lint" => lint_tool(args, state),
         _ => return None,
     })
@@ -614,4 +623,30 @@ fn lint_tool(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult
     let report = lint(&pixels, doc.width, doc.height, &LintOptions { palette, max_issues });
     let text = serde_json::to_string(&report).map_err(|e| (INVALID_PARAMS, e.to_string()))?;
     Ok((tool_ok(text), false))
+}
+
+fn export_gif(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let path = req_str(args, "path")?;
+    if path.trim().is_empty() {
+        return Ok((tool_err("Export path cannot be empty".into()), false));
+    }
+    let scale = match args.get("scale") { None | Some(Value::Null) => 1, Some(_) => req_non_negative_u32(args, "scale")? };
+    if !(1..=8).contains(&scale) {
+        return Ok((tool_err("Scale must be between 1 and 8".into()), false));
+    }
+    let g = lock(state)?;
+    match crate::export::export_gif_file(&g.doc, scale, Path::new(path)) {
+        Ok(i) => Ok((
+            tool_ok(json!({
+                "path": path,
+                "size": [i.width, i.height],
+                "frames": i.frames,
+                "colors": i.colors,
+                "exact_colors": i.exact_colors,
+                "frame_delay_ms": i.delay_cs as u32 * 10
+            }).to_string()),
+            false,
+        )),
+        Err(e) => Ok((tool_err(e), false)),
+    }
 }

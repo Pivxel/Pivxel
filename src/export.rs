@@ -212,6 +212,124 @@ pub fn export_sprite_sheet_png_file(
     std::fs::write(path, bytes).map_err(|e| format!("Failed to write sprite sheet PNG: {}", e))
 }
 
+
+/// Result details for a GIF export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GifInfo {
+    pub width: u32,
+    pub height: u32,
+    pub frames: usize,
+    pub colors: usize,
+    /// false when the sprite had more than 255 colors and had to be quantized.
+    pub exact_colors: bool,
+    pub delay_cs: u16,
+}
+
+/// Frame delay in GIF centiseconds for an FPS (browsers ignore delays below 2).
+pub fn gif_delay_cs(fps: u32) -> u16 {
+    ((100.0 / fps.max(1) as f64).round() as u16).max(2)
+}
+
+/// Encode every frame as a looping animated GIF. Pixel art keeps its exact
+/// colors (no dithering) as long as it uses at most 255 colors; pixels below
+/// 50% alpha become transparent because GIF has 1-bit transparency.
+pub fn export_gif_bytes(doc: &CanvasDocument, scale: u32) -> Result<(Vec<u8>, GifInfo), String> {
+    if doc.frames.is_empty() {
+        return Err("Document has no frames".into());
+    }
+    let mut frames = Vec::with_capacity(doc.frames.len());
+    let (mut out_w, mut out_h) = (0, 0);
+    for i in 0..doc.frames.len() {
+        let comp = doc.composite_frame(i)?;
+        let (w, h, rgba) = scale_nearest(&comp, doc.width, doc.height, scale)?;
+        out_w = w;
+        out_h = h;
+        frames.push(rgba);
+    }
+    if out_w > u16::MAX as u32 || out_h > u16::MAX as u32 {
+        return Err("GIF dimensions exceed 65535 px".into());
+    }
+
+    // Exact palette: index 0 reserved for transparency.
+    let mut has_transparent = false;
+    let mut lookup: std::collections::HashMap<[u8; 3], u8> = std::collections::HashMap::new();
+    let mut palette: Vec<u8> = vec![0, 0, 0];
+    let mut exact = true;
+    'scan: for f in &frames {
+        for px in f.chunks_exact(4) {
+            if px[3] < 128 {
+                has_transparent = true;
+                continue;
+            }
+            let key = [px[0], px[1], px[2]];
+            if !lookup.contains_key(&key) {
+                if lookup.len() >= 255 {
+                    exact = false;
+                    break 'scan;
+                }
+                let idx = (lookup.len() + 1) as u8;
+                lookup.insert(key, idx);
+                palette.extend_from_slice(&key);
+            }
+        }
+    }
+
+    let delay = gif_delay_cs(doc.fps);
+    let mut bytes = Vec::new();
+    {
+        let global: &[u8] = if exact { &palette } else { &[] };
+        let mut enc = gif::Encoder::new(&mut bytes, out_w as u16, out_h as u16, global)
+            .map_err(|e| format!("GIF encoding failed: {}", e))?;
+        enc.set_repeat(gif::Repeat::Infinite)
+            .map_err(|e| format!("GIF encoding failed: {}", e))?;
+        for rgba in &frames {
+            let mut frame = if exact {
+                let indices: Vec<u8> = rgba
+                    .chunks_exact(4)
+                    .map(|px| if px[3] < 128 { 0 } else { lookup[&[px[0], px[1], px[2]]] })
+                    .collect();
+                gif::Frame {
+                    width: out_w as u16,
+                    height: out_h as u16,
+                    buffer: std::borrow::Cow::Owned(indices),
+                    transparent: if has_transparent { Some(0) } else { None },
+                    ..Default::default()
+                }
+            } else {
+                let mut copy = rgba.clone();
+                for px in copy.chunks_exact_mut(4) {
+                    px[3] = if px[3] < 128 { 0 } else { 255 };
+                }
+                gif::Frame::from_rgba_speed(out_w as u16, out_h as u16, &mut copy, 10)
+            };
+            frame.delay = delay;
+            frame.dispose = gif::DisposalMethod::Background;
+            enc.write_frame(&frame).map_err(|e| format!("GIF encoding failed: {}", e))?;
+        }
+    }
+    let info = GifInfo {
+        width: out_w,
+        height: out_h,
+        frames: frames.len(),
+        colors: if exact { lookup.len() } else { 256 },
+        exact_colors: exact,
+        delay_cs: delay,
+    };
+    Ok((bytes, info))
+}
+
+pub fn export_gif_file(doc: &CanvasDocument, scale: u32, path: &Path) -> Result<GifInfo, String> {
+    let (bytes, info) = export_gif_bytes(doc, scale)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("Failed to write GIF: {}", e))?;
+    Ok(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +369,39 @@ mod tests {
         let pixels = vec![RgbaColor::BLACK; 2];
         let scale_err = scale_nearest(&pixels, 2, 1, 10_000).unwrap_err();
         assert!(scale_err.contains("maximum export pixel limit"));
+    }
+}
+
+#[cfg(test)]
+mod gif_tests {
+    use super::*;
+
+    #[test]
+    fn gif_keeps_exact_colors_frames_and_transparency() {
+        let mut doc = CanvasDocument::new_canvas(4, 4, RgbaColor::TRANSPARENT).unwrap();
+        let red = RgbaColor::rgb(200, 30, 40);
+        let blue = RgbaColor::rgb(20, 60, 230);
+        doc.set_pixel(0, 0, red);
+        doc.add_frame();
+        doc.set_pixel(3, 3, blue);
+        doc.set_fps(10);
+
+        let (bytes, info) = export_gif_bytes(&doc, 2).unwrap();
+        assert_eq!((info.width, info.height, info.frames), (8, 8, 2));
+        assert!(info.exact_colors);
+        assert_eq!(info.colors, 2);
+        assert_eq!(info.delay_cs, 10);
+
+        let mut opts = gif::DecodeOptions::new();
+        opts.set_color_output(gif::ColorOutput::RGBA);
+        let mut dec = opts.read_info(std::io::Cursor::new(bytes)).unwrap();
+        let f0 = dec.read_next_frame().unwrap().unwrap().clone();
+        assert_eq!(f0.delay, 10);
+        assert_eq!(&f0.buffer[0..4], &[200, 30, 40, 255]);
+        assert_eq!(f0.buffer[(2 * 8 + 2) * 4 + 3], 0, "empty pixel must be transparent");
+        let f1 = dec.read_next_frame().unwrap().unwrap().clone();
+        let last = ((7 * 8) + 7) * 4;
+        assert_eq!(&f1.buffer[last..last + 4], &[20, 60, 230, 255]);
+        assert!(dec.read_next_frame().unwrap().is_none());
     }
 }

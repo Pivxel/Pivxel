@@ -110,7 +110,7 @@ fn cli_mcp_stdio_subprocess_executes_tools_and_exits_cleanly() {
 
     let r_list: Value = serde_json::from_str(lines[1]).unwrap();
     assert_eq!(r_list["id"], 2);
-    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 34);
+    assert_eq!(r_list["result"]["tools"].as_array().unwrap().len(), 35);
 
     let r_create: Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(r_create["result"]["isError"], false);

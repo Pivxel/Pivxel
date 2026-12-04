@@ -152,6 +152,7 @@ impl Default for NewCanvasModalState {
 pub enum ExportMode {
     SingleFrame,
     SpriteSheet,
+    Gif,
 }
 
 #[derive(Clone, Debug)]

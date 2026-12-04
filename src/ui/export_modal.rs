@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use crate::canvas::SharedStudioState;
 use crate::export::{
-    export_frame_png_file, export_sprite_sheet_png_file, EXPORT_SCALE_PRESETS,
+    export_frame_png_file, export_gif_file, export_sprite_sheet_png_file, gif_delay_cs,
+    EXPORT_SCALE_PRESETS,
 };
 
 use super::font::{measure_text, GLYPH_H};
@@ -30,7 +31,7 @@ pub fn show_export_modal(
 
     ui.panel(win);
     let title_r = Rect::new(win.x + 2, win.y + 2, win.w - 4, 16);
-    ui.titlebar(title_r, "EXPORT PNG");
+    ui.titlebar(title_r, if modal.mode == ExportMode::Gif { "EXPORT GIF" } else { "EXPORT PNG" });
 
     if ui.button(
         Rect::new(title_r.right() - 15, title_r.y + 1, 14, 14),
@@ -48,7 +49,7 @@ pub fn show_export_modal(
     let left = win.x + 8;
     let mut y = title_r.bottom() + 7;
 
-    let tab_w = (win.w - 20) / 2;
+    let tab_w = (win.w - 24) / 3;
     if ui.button(
         Rect::new(left, y, tab_w, 16),
         "Single Frame",
@@ -64,6 +65,7 @@ pub fn show_export_modal(
         if modal.path_input.trim().is_empty() || modal.path_input == "spritesheet.png" {
             modal.path_input = "sprite.png".to_string();
         }
+        modal.path_input = swap_ext(&modal.path_input, "sprite.png", "png");
         modal.status = None;
     }
     if ui.button(
@@ -78,6 +80,22 @@ pub fn show_export_modal(
         if modal.path_input.trim().is_empty() || modal.path_input == "sprite.png" {
             modal.path_input = "spritesheet.png".to_string();
         }
+        modal.path_input = swap_ext(&modal.path_input, "spritesheet.png", "png");
+        modal.status = None;
+    }
+    if ui.button(
+        Rect::new(left + (tab_w + 4) * 2, y, tab_w, 16),
+        "GIF",
+        None,
+        modal.mode == ExportMode::Gif,
+        true,
+        Some("Animated GIF of all frames"),
+    ) {
+        modal.mode = ExportMode::Gif;
+        if *ui.focused_input == Some("exp_cols") {
+            *ui.focused_input = None;
+        }
+        modal.path_input = swap_ext(&modal.path_input, "animation.gif", "gif");
         modal.status = None;
     }
     y += 21;
@@ -102,17 +120,34 @@ pub fn show_export_modal(
     }
     y += 20;
 
-    let (doc_w, doc_h, active_frame, frame_count) = {
+    let (doc_w, doc_h, active_frame, frame_count, fps) = {
         let guard = shared_state.lock().expect("studio state lock");
         (
             guard.doc.width,
             guard.doc.height,
             guard.doc.active_frame,
             guard.doc.frames.len(),
+            guard.doc.fps,
         )
     };
 
-    if modal.mode == ExportMode::SingleFrame {
+    if modal.mode == ExportMode::Gif {
+        let info = format!(
+            "Out: {}x{}, {} frame{}, {}fps loop",
+            doc_w.saturating_mul(modal.scale),
+            doc_h.saturating_mul(modal.scale),
+            frame_count,
+            if frame_count == 1 { "" } else { "s" },
+            fps
+        );
+        ui.buf.draw_text(left, y + 3, &info, COL_TEXT_DIM);
+        let r = Rect::new(left, y, win.w - 16, 15);
+        if ui.hovered(r) {
+            ui.set_tooltip(format!("Frame delay {}0 ms (set FPS in the timeline)
+Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
+        }
+        y += 18;
+    } else if modal.mode == ExportMode::SingleFrame {
         let info = format!(
             "Out: {}x{} px (F{}/{})",
             doc_w.saturating_mul(modal.scale),
@@ -185,9 +220,11 @@ pub fn show_export_modal(
         let default_name = match modal.mode {
             ExportMode::SingleFrame => "sprite.png",
             ExportMode::SpriteSheet => "spritesheet.png",
+            ExportMode::Gif => "animation.gif",
         };
+        let (filter_name, ext) = if modal.mode == ExportMode::Gif { ("GIF Animation", "gif") } else { ("PNG Image", "png") };
         if let Some(picked) = rfd::FileDialog::new()
-            .add_filter("PNG Image", &["png"])
+            .add_filter(filter_name, &[ext])
             .set_file_name(default_name)
             .save_file()
         {
@@ -225,7 +262,7 @@ pub fn show_export_modal(
         } else {
             let mut path = PathBuf::from(raw_path);
             if path.extension().is_none() {
-                path.set_extension("png");
+                path.set_extension(if modal.mode == ExportMode::Gif { "gif" } else { "png" });
             }
             let columns = if modal.mode == ExportMode::SpriteSheet {
                 let col_str = modal.columns_input.trim();
@@ -244,6 +281,7 @@ pub fn show_export_modal(
             match columns {
                 Err(e) => modal.status = Some(Err(e)),
                 Ok(cols) => {
+                    let mut gif_warning = false;
                     let guard = shared_state.lock().expect("studio state lock");
                     let res = match modal.mode {
                         ExportMode::SingleFrame => export_frame_png_file(
@@ -255,8 +293,14 @@ pub fn show_export_modal(
                         ExportMode::SpriteSheet => {
                             export_sprite_sheet_png_file(&guard.doc, modal.scale, cols, &path)
                         }
+                        ExportMode::Gif => export_gif_file(&guard.doc, modal.scale, &path).map(|i| {
+                            if !i.exact_colors {
+                                gif_warning = true;
+                            }
+                        }),
                     };
                     modal.status = Some(match res {
+                        Ok(()) if gif_warning => Ok(format!("Saved (>255 colors, reduced): {}", path.display())),
                         Ok(()) => Ok(format!("Saved: {}", path.display())),
                         Err(e) => Err(e),
                     });
@@ -276,4 +320,15 @@ pub fn show_export_modal(
         *ui.focused_input = None;
         modal.open = false;
     }
+}
+
+/// Keep the user's file name but switch its extension; fall back to `default`.
+fn swap_ext(path: &str, default: &str, ext: &str) -> String {
+    let p = path.trim();
+    if p.is_empty() || p == "sprite.png" || p == "spritesheet.png" || p == "animation.gif" {
+        return default.to_string();
+    }
+    let mut pb = std::path::PathBuf::from(p);
+    pb.set_extension(ext);
+    pb.display().to_string()
 }

@@ -126,7 +126,7 @@ fn stdio_loop_protocol_errors_notifications_all_tools_and_repaint_callback() {
     let tools = responses[4]["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 34);
+    assert_eq!(tools.len(), 35);
     let tool_names: Vec<&str> = tools
         .iter()
         .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
@@ -479,7 +479,7 @@ fn streamable_http_and_legacy_sse_endpoints() {
         .expect("POST /mcp tools/list")
         .into_json()
         .unwrap();
-    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 34);
+    assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 35);
 
     // POST /mcp batch request: create_canvas + notification + set_pixels + get_canvas_state
     let batch_payload = json!([
