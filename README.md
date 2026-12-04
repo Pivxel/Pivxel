@@ -1,6 +1,8 @@
 # Pivxel
 
-**Pivxel** is an open-source pixel-art studio and game-asset creation desktop application written in Rust with [`egui`](https://github.com/emilk/egui) / `eframe`, featuring a built-in **Model Context Protocol (MCP)** server compatible with **Google Antigravity** and **Claude**.
+![Pivxel editor with a frog sprite drawn by Claude over MCP](ExampleAssets/editor.png)
+
+**Pivxel** is an open-source pixel-art studio and game-asset creation desktop application written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI), featuring a built-in **Model Context Protocol (MCP)** server compatible with **Google Antigravity** and **Claude**.
 
 AI assistants can inspect and draw directly on a crisp, true-integer pixel canvas in real time—with **no Anthropic API key required** (requests run through your MCP client's standard connection). **Claude Free tier is supported via MCP**, and a **Pro plan is recommended for multi-pass sprite generation**.
 
@@ -13,6 +15,11 @@ AI assistants can inspect and draw directly on a crisp, true-integer pixel canva
 - **Layers & Multi-Frame Animation**: Synchronized layer stack across frames (create, select, show/hide/toggle visibility, delete) plus a multi-frame timeline with add/duplicate/delete frame, `1–24` FPS playback preview, and Porter-Duff `source-over` alpha compositing.
 - **Built-in MCP Server & Live Bridge**: Exposes Streamable HTTP (`POST /mcp`), legacy HTTP+SSE (`GET /sse` + `POST /message`), stdio (`--mcp-stdio`), and a lightweight stdio-to-HTTP bridge (`--mcp-bridge`) so AI clients attach to your open Pivxel GUI window without spawning duplicate windows. Claude can control frames, FPS, undo/redo, inspection, and PNG export directly.
 - **Lossless Game-Dev Export**: Export single frames or multi-frame sprite sheets (configurable column count) as lossless `.png` files with `1x`, `2x`, `4x`, or `8x` nearest-neighbor scaling.
+- **AI That Can See Its Work**: The `preview` MCP tool returns an image of the canvas with a pixel grid and coordinate rulers, and `lint` flags stray pixels, doubled corners and near-duplicate colors. Shape, mirror, outline, color-ramp and text-map (`draw_map`) tools let an assistant draw whole sprites in a few calls. The frog above was drawn by Claude this way.
+- **Reference Images**: Load a PNG as a locked, semi-transparent guide under the canvas; large images shrink to fit and center automatically.
+- **Home Tab, Menus & Projects**: File / Edit / Sprite / Layer / Frame / View menus, a Home tab with recent files and folders, and `.pivxel` project save/open (Ctrl+N / O / S / E).
+- **New Sprite Dialog & Color Modes**: Size presets, RGBA / Grayscale / Indexed color modes (grayscale converts drawn colors, indexed snaps to the palette) and transparent / white / black / custom backgrounds.
+- **HSV Color Wheel**: Hue ring with a saturation/brightness square, synced with the palette, eyedropper and hex input.
 
 ---
 
