@@ -50,6 +50,8 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Home Tab, Menus & Projects**: File / Edit / Sprite / Layer / Frame / View menus, a Home tab with recent files and folders, and `.pivxel` project save/open (Ctrl+N / O / S / E).
 - **New Sprite Dialog & Color Modes**: Size presets, RGBA / Grayscale / Indexed color modes (grayscale converts drawn colors, indexed snaps to the palette) and transparent / white / black / custom backgrounds.
 - **HSV Color Wheel**: Hue ring with a saturation/brightness square, synced with the palette, eyedropper and hex input.
+- **Shading**: A Shade brush (`D`) that steps pixels darker or lighter along the palette, and a `shade` MCP tool that lights whole sprites from a direction with hue-shifted shadows.
+- **Preferences** (`Ctrl+,`): UI scale 1x-4x, grid strength, checkerboard colors, colorblind-friendly onion-skin colors, default new-sprite size and FPS, MCP server on/off and port, a one-click Claude Code setup command, and autosave.
 
 ---
 
@@ -134,7 +136,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 36 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 37 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -161,6 +163,7 @@ Pivxel exposes 36 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `outline` | `hex`, `outside`, `diagonal` | 1px outline around every shape on the active layer. |
 | `replace_color` | `from`, `to`, `all_frames` | Exact color swap (recolors, palette swaps). |
 | `color_ramp` | `hex`, `steps`, `hue_shift`, `contrast`, `add_to_palette` | Hue-shifted shading ramp, dark to light. |
+| `shade` | `light` (`top-left`, `top`, ... `bottom-right`), `width` (1..8), `highlight`, `only`, `skip`, `add_to_palette` | Shades flat color areas from a light direction: a hue-shifted darker band on the far side and an optional highlight on the lit edge. Reuses close palette colors; skips very dark outline colors. One undo step. |
 | `export_gif` | `path` *(required)*, `scale` *(1..8)* | Looping animated GIF of all frames with exact colors (up to 255) and 1-bit transparency; frame delay comes from the FPS. |
 | `export_cur` | `path` *(required)*, `hotspot_x`, `hotspot_y`, `scale` *(1..8, default 2)*, `frame_index` | Windows `.cur` cursor (32-bit with alpha) from one frame; the hotspot is the pixel that clicks, and the scaled size must fit 256×256. |
 | `lint` | `target`, `frame_index`, `check_palette`, `max_issues` | Finds stray pixels, specks, L-shaped double corners, semi-transparent pixels, near-duplicate and off-palette colors, with coordinates. |
@@ -177,6 +180,8 @@ Pivxel exposes 36 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `E` | **Eraser** tool (clears pixels to transparent) |
 | `I` | **Eyedropper** tool (samples visible composited non-transparent color) |
 | `G` | **Bucket Fill** tool (4-connected flood fill) |
+| `D` | **Shade** brush (steps each pixel one shade darker along the palette, `Shift` lightens) |
+| `Ctrl+,` | **Preferences** |
 | `Ctrl+Z` | **Undo** |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | **Redo** |
 | `Space` | Toggle animation **Play / Pause** (or hold + drag to pan the canvas) |
