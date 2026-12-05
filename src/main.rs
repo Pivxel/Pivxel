@@ -6,6 +6,7 @@ use clap::Parser;
 use pivxel::app::{PivxelApp, PivxelEvent};
 use pivxel::canvas::{RepaintCallback, StudioState};
 use pivxel::mcp::{run_mcp_bridge, run_stdio_server, start_http_server, DEFAULT_MCP_PORT};
+use pivxel::prefs::Preferences;
 use pivxel::ui::McpStatus;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
@@ -47,6 +48,11 @@ struct Cli {
     no_mcp_http: bool,
 }
 
+/// An explicit --mcp-port wins; otherwise the port from Preferences.
+fn effective_port(cli_port: u16, prefs: &Preferences) -> u16 {
+    if cli_port != DEFAULT_MCP_PORT { cli_port } else { prefs.mcp_port }
+}
+
 fn build_repaint_callback(proxy: EventLoopProxy<PivxelEvent>) -> RepaintCallback {
     Arc::new(move || {
         let _ = proxy.send_event(PivxelEvent::Repaint);
@@ -61,11 +67,12 @@ fn run_gui(cli: &Cli) -> Result<(), String> {
 
     let state = StudioState::new_shared();
     let repaint = build_repaint_callback(proxy);
+    let prefs = Preferences::load();
 
-    let (mcp_status, http_handle) = if cli.no_mcp_http {
+    let (mcp_status, http_handle) = if cli.no_mcp_http || !prefs.mcp_enabled {
         (McpStatus::Off, None)
     } else {
-        let addr = SocketAddr::from(([127, 0, 0, 1], cli.mcp_port));
+        let addr = SocketAddr::from(([127, 0, 0, 1], effective_port(cli.mcp_port, &prefs)));
         match start_http_server(addr, state.clone(), repaint) {
             Ok(handle) => {
                 eprintln!("Pivxel MCP listening on http://127.0.0.1:{}", handle.port);
@@ -94,7 +101,7 @@ fn main() -> ExitCode {
     } else if cli.mcp_bridge {
         let target_url = cli
             .mcp_url
-            .unwrap_or_else(|| format!("http://127.0.0.1:{}/mcp", cli.mcp_port));
+            .unwrap_or_else(|| format!("http://127.0.0.1:{}/mcp", effective_port(cli.mcp_port, &Preferences::load())));
         run_mcp_bridge(&target_url)
     } else {
         run_gui(&cli)

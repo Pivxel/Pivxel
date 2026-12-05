@@ -85,6 +85,7 @@ pub enum IconKind {
     Onion,
     Lock,
     Unlock,
+    Shade,
 }
 
 pub struct Sprite9 {
@@ -460,6 +461,17 @@ pub fn icon_bitmap(kind: IconKind) -> &'static [&'static str; 9] {
             "....#....",
             "...###...",
             "....#....",
+        ],
+        IconKind::Shade => &[
+            ".........",
+            "...###...",
+            "..#...#..",
+            ".#....o#.",
+            ".#...oo#.",
+            ".#..ooo#.",
+            "..#ooo#..",
+            "...###...",
+            ".........",
         ],
         IconKind::Onion => &[
             ".........",

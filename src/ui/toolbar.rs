@@ -52,6 +52,7 @@ pub fn show_toolbar(
         (ToolKind::Ellipse, IconKind::Ellipse, "Ellipse (O)  Shift: circle, Ctrl: filled"),
         (ToolKind::Select, IconKind::Select, "Select (M)  Ctrl+A all, Esc clears"),
         (ToolKind::Move, IconKind::Move, "Move (V)  Drag or arrow keys"),
+        (ToolKind::Shade, IconKind::Shade, "Shade (D)  Darken along the palette, Shift: lighten"),
     ];
     for (kind, icon, tip) in tools {
         if ui.button(

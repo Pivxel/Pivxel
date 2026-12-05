@@ -316,6 +316,129 @@ pub fn color_ramp(base: RgbaColor, steps: u32, hue_shift: f64, contrast: f64) ->
         .collect()
 }
 
+fn luminance(c: RgbaColor) -> f64 {
+    0.299 * c.r as f64 + 0.587 * c.g as f64 + 0.114 * c.b as f64
+}
+
+fn rgb_dist(a: RgbaColor, b: RgbaColor) -> f64 {
+    let (dr, dg, db) = (a.r as f64 - b.r as f64, a.g as f64 - b.g as f64, a.b as f64 - b.b as f64);
+    (dr * dr + dg * dg + db * db).sqrt()
+}
+
+/// One step darker (or lighter) than `c` for pixel-art shading. The step is a
+/// hue-shifted ramp color, but if the palette already has a color close to it
+/// on the right side of `c`, that palette color is used instead, so repeated
+/// shading settles on the sprite's own ramp instead of inventing new colors.
+pub fn shade_step(c: RgbaColor, palette: &[RgbaColor], darker: bool) -> RgbaColor {
+    let ramp = color_ramp(c, 5, 18.0, 0.45);
+    let target = if darker { ramp[1] } else { ramp[3] };
+    let lc = luminance(c);
+    palette
+        .iter()
+        .filter(|p| p.a > 0 && **p != c)
+        .filter(|p| if darker { luminance(**p) < lc - 4.0 } else { luminance(**p) > lc + 4.0 })
+        .map(|p| (*p, rgb_dist(*p, target)))
+        .filter(|(_, d)| *d < 34.0)
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(p, _)| p)
+        .unwrap_or(RgbaColor { a: c.a, ..target })
+}
+
+/// Direction *toward* the light, e.g. "top-left" -> (-1, -1).
+pub fn parse_light(s: &str) -> Result<(i32, i32), String> {
+    Ok(match s.trim().to_ascii_lowercase().replace(['_', ' '], "-").as_str() {
+        "top-left" | "tl" | "nw" => (-1, -1),
+        "top" | "t" | "n" | "up" => (0, -1),
+        "top-right" | "tr" | "ne" => (1, -1),
+        "left" | "l" | "w" => (-1, 0),
+        "right" | "r" | "e" => (1, 0),
+        "bottom-left" | "bl" | "sw" => (-1, 1),
+        "bottom" | "b" | "s" | "down" => (0, 1),
+        "bottom-right" | "br" | "se" => (1, 1),
+        other => return Err(format!("Unknown light direction '{}': use top-left, top, top-right, left, right, bottom-left, bottom or bottom-right", other)),
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct ShadeOptions {
+    /// Direction toward the light, from `parse_light`.
+    pub light: (i32, i32),
+    /// How many pixels in from the shadow-side edge get shaded.
+    pub width: u32,
+    /// Also add a 1px highlight on the edges facing the light.
+    pub highlight: bool,
+    /// Shade only this color (otherwise every color except `skip`).
+    pub only: Option<RgbaColor>,
+    /// Colors never shaded (e.g. outlines). Very dark colors are skipped
+    /// automatically unless `only` names them.
+    pub skip: Vec<RgbaColor>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ShadeReport {
+    pub changed: u32,
+    /// (base, shadow, highlight) for every color that was shaded.
+    pub colors: Vec<(RgbaColor, RgbaColor, Option<RgbaColor>)>,
+}
+
+/// Shade every flat color area on the active layer as if lit from
+/// `opts.light`: pixels within `width` of an area's edge on the far side from
+/// the light get a darker step, and optionally the lit edge gets a lighter one.
+/// Areas are same-color regions, so outlines, other colors and transparency
+/// all count as edges. Uses palette colors when close ones exist.
+pub fn shade(doc: &mut CanvasDocument, opts: &ShadeOptions) -> ShadeReport {
+    let w = doc.width as i32;
+    let h = doc.height as i32;
+    let src = doc.active_layer_ref().pixels.clone();
+    let palette = doc.palette.colors.clone();
+    let at = |x: i32, y: i32| -> Option<RgbaColor> {
+        (x >= 0 && y >= 0 && x < w && y < h).then(|| src[(y * w + x) as usize])
+    };
+    let wants = |c: RgbaColor| -> bool {
+        if c.a == 0 {
+            return false;
+        }
+        match opts.only {
+            Some(o) => c == o,
+            None => !opts.skip.contains(&c) && luminance(c) >= 40.0,
+        }
+    };
+    let (lx, ly) = opts.light;
+    let (sx, sy) = (-lx, -ly);
+    let width = opts.width.clamp(1, 8) as i32;
+    let mut steps: HashMap<RgbaColor, (RgbaColor, Option<RgbaColor>)> = HashMap::new();
+    let mut report = ShadeReport::default();
+
+    for y in 0..h {
+        for x in 0..w {
+            let c = src[(y * w + x) as usize];
+            if !wants(c) {
+                continue;
+            }
+            let same = |px: i32, py: i32| at(px, py) == Some(c);
+            let in_shadow = (1..=width).any(|k| {
+                (sx != 0 && !same(x + k * sx, y)) || (sy != 0 && !same(x, y + k * sy))
+            });
+            let lit_edge = opts.highlight
+                && !in_shadow
+                && ((lx != 0 && !same(x + lx, y)) || (ly != 0 && !same(x, y + ly)));
+            if !in_shadow && !lit_edge {
+                continue;
+            }
+            let (dark, light) = *steps.entry(c).or_insert_with(|| {
+                let light = opts.highlight.then(|| shade_step(c, &palette, false));
+                (shade_step(c, &palette, true), light)
+            });
+            let target = if in_shadow { dark } else { light.unwrap_or(c) };
+            report.changed += put(doc, x, y, target);
+        }
+    }
+    let mut colors: Vec<_> = steps.into_iter().map(|(b, (d, l))| (b, d, l)).collect();
+    colors.sort_by_key(|(b, _, _)| b.to_hex());
+    report.colors = colors;
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -126,6 +126,7 @@ pub struct PivxelApp {
     pub playback: PlaybackState,
     pub new_canvas_modal: NewCanvasModalState,
     pub export_modal: ExportModalState,
+    pub prefs_modal: crate::ui::preferences::PreferencesModalState,
     pub mcp_status: McpStatus,
     pub mcp_port: Option<u16>,
     _http_handle: Option<McpHttpServerHandle>,
@@ -169,6 +170,12 @@ pub struct PivxelApp {
     text_edit: TextEditState,
     new_was_open: bool,
     export_was_open: bool,
+    prefs: crate::prefs::Preferences,
+    /// UI scale actually in use (the preference, shrunk to fit small windows).
+    applied_scale: u32,
+    last_autosave: Instant,
+    /// Real app only: preferences come from disk and changes are saved back.
+    persist_prefs: bool,
     /// Cursor the last UI pass asked for, and what the window currently shows.
     cursor_want: CursorKind,
     cursor_applied: Option<(CursorKind, u32)>,
@@ -198,6 +205,7 @@ impl PivxelApp {
             playback: PlaybackState::default(),
             new_canvas_modal: NewCanvasModalState::default(),
             export_modal: ExportModalState::default(),
+            prefs_modal: Default::default(),
             mcp_status,
             mcp_port,
             _http_handle: http_handle,
@@ -237,6 +245,10 @@ impl PivxelApp {
             text_edit: TextEditState::default(),
             new_was_open: false,
             export_was_open: false,
+            prefs: crate::prefs::Preferences::default(),
+            applied_scale: 2,
+            last_autosave: Instant::now(),
+            persist_prefs: false,
             cursor_want: CursorKind::Arrow,
             cursor_applied: None,
             cursor_cache: std::collections::HashMap::new(),
@@ -285,6 +297,7 @@ impl PivxelApp {
                 self.view = View::Home;
             }
             "menu" => self.menu.open = Some(0),
+            "prefs" => self.prefs_modal.open_with(&self.prefs),
             "wheel" => {
                 self.shared_state.lock().unwrap().primary_color = RgbaColor::rgb(64, 160, 220);
             }
@@ -316,9 +329,46 @@ impl PivxelApp {
 
     /// Show the Home page first (used by the real app; tests start in the editor).
     pub fn start_on_home(&mut self) {
+        self.prefs = crate::prefs::Preferences::load();
+        self.persist_prefs = true;
+        self.apply_prefs();
         self.recent = RecentFiles::load();
         self.home_tab = true;
         self.view = View::Home;
+    }
+
+    /// Push preference values into the parts of the app that use them.
+    fn apply_prefs(&mut self) {
+        self.viewport.look = self.prefs.canvas_look();
+        self.ui_scale = self.prefs.ui_scale;
+        self.applied_scale = 0;
+        self.viewport.needs_fit = true;
+    }
+
+    /// Largest UI scale up to `want` that still leaves room for the editor.
+    fn fit_scale(want: u32, phys_w: u32, phys_h: u32) -> u32 {
+        (1..=want.clamp(1, 4)).rev().find(|s| phys_w / s >= 600 && phys_h / s >= 380).unwrap_or(1)
+    }
+
+    /// Save the open project every few minutes when autosave is on.
+    fn autosave_tick(&mut self) {
+        let mins = self.prefs.autosave_minutes;
+        if mins == 0 || self.last_autosave.elapsed().as_secs() < mins as u64 * 60 {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let Some(path) = self.current_path.clone().filter(|p| project::is_project_path(p)) else { return };
+        if self.tool_ctrl.is_stroke_active() || !self.is_dirty() {
+            return;
+        }
+        let doc = self.shared_state.lock().expect("studio state lock").doc.clone();
+        match project::save_project(&doc, &path) {
+            Ok(()) => {
+                self.mark_saved();
+                self.set_notice(Ok(format!("Autosaved {}", project::display_name(Some(&path)))));
+            }
+            Err(e) => self.set_notice(Err(format!("Autosave failed: {}", e))),
+        }
     }
 
     fn menu_context(&self) -> MenuContext {
@@ -639,7 +689,7 @@ impl PivxelApp {
             ZoomOut => self.viewport.zoom = (self.viewport.zoom / 1.25).clamp(1.0, 64.0),
             FitView => self.viewport.reset_view(),
             ToggleUiScale => {
-                self.ui_scale = if self.ui_scale == 2 { 1 } else { 2 };
+                self.ui_scale = self.ui_scale % 4 + 1;
                 self.viewport.needs_fit = true;
             }
             SelectAll => self.selection_command('a'),
@@ -652,6 +702,7 @@ impl PivxelApp {
                 state.lock().expect("studio state lock").delete_selection();
             }
             ToggleOnion => self.viewport.onion_skin = !self.viewport.onion_skin,
+            Preferences => self.prefs_modal.open_with(&self.prefs),
             ToggleLayerLock => {
                 let mut g = state.lock().expect("studio state lock");
                 let name = g.doc.active_layer_ref().name.clone();
@@ -661,13 +712,14 @@ impl PivxelApp {
     }
 
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
                 } else {
                     self.new_canvas_modal.open = false;
                     self.export_modal.open = false;
+                    self.prefs_modal.open = false;
                 }
             }
             return;
@@ -706,6 +758,8 @@ impl PivxelApp {
                     self.canvas_cache.clear_interaction();
                     let mut guard = self.shared_state.lock().expect("studio state lock");
                     guard.redo();
+                } else if cmd && lower == ',' {
+                    self.prefs_modal.open_with(&self.prefs);
                 } else if cmd && matches!(lower, 'a' | 'd' | 'c' | 'x' | 'v') {
                     self.selection_command(lower);
                 } else if !cmd {
@@ -719,6 +773,7 @@ impl PivxelApp {
                         'o' => Some(ToolKind::Ellipse),
                         'm' => Some(ToolKind::Select),
                         'v' => Some(ToolKind::Move),
+                        'd' => Some(ToolKind::Shade),
                         _ => None,
                     };
                     if let Some(tool) = next_tool {
@@ -828,7 +883,7 @@ impl PivxelApp {
         let canvas_rect = Rect::new(LEFT_W, mid_y, (w - LEFT_W - RIGHT_W).max(16), mid_h);
         let home_rect = Rect::new(0, TOOLBAR_Y, w, h - TOOLBAR_Y);
 
-        let modal_open = self.new_canvas_modal.open || self.export_modal.open;
+        let modal_open = self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -890,6 +945,7 @@ impl PivxelApp {
         let tab_action;
         let mut home_action = None;
         let mut new_sprite = None;
+        let mut saved_prefs = None;
 
         // 2. Chrome, panels / home, modals, menu, tooltip
         {
@@ -976,6 +1032,9 @@ impl PivxelApp {
                     &mut self.new_canvas_modal,
                 );
                 show_export_modal(&mut ui, &self.shared_state, &mut self.export_modal);
+                if let Some(p) = crate::ui::preferences::show_preferences_modal(&mut ui, &mut self.prefs_modal) {
+                    saved_prefs = Some(p);
+                }
             } else {
                 ui.modal_blocking = false;
                 menu_action = show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx);
@@ -984,9 +1043,18 @@ impl PivxelApp {
             ui.draw_tooltip();
         }
 
+        if let Some(p) = saved_prefs {
+            self.prefs = p;
+            if self.persist_prefs {
+                self.prefs.save();
+            }
+            self.apply_prefs();
+            self.set_notice(Ok("Preferences saved".into()));
+        }
         if let Some(outcome) = new_sprite {
             self.view = View::Editor;
             if outcome == NewSpriteOutcome::Created {
+                self.shared_state.lock().expect("studio state lock").doc.set_fps(self.prefs.default_fps);
                 self.current_path = None;
                 self.mark_saved();
             }
@@ -1016,6 +1084,9 @@ impl PivxelApp {
         if !self.export_modal.open && matches!(self.focused_input, Some("exp_cols" | "exp_path")) {
             self.focused_input = None;
         }
+        if !self.prefs_modal.open && self.focused_input == Some("pref_port") {
+            self.focused_input = None;
+        }
         if self.export_modal.mode != ExportMode::SpriteSheet
             && self.focused_input == Some("exp_cols")
         {
@@ -1028,6 +1099,11 @@ impl PivxelApp {
         }
         self.text_edit.resolve_tab(&mut self.focused_input);
         if self.new_canvas_modal.open && !self.new_was_open {
+            if !self.new_canvas_modal.preserve_existing {
+                let s = self.prefs.new_sprite_size.to_string();
+                self.new_canvas_modal.width_input = s.clone();
+                self.new_canvas_modal.height_input = s;
+            }
             self.focused_input = Some("nc_width");
             self.text_edit.last_focus = None;
         }
@@ -1043,6 +1119,20 @@ impl PivxelApp {
 
     pub fn render_ui_frame(&mut self, phys_w: u32, phys_h: u32) -> Option<Duration> {
         self.last_phys_size = (phys_w, phys_h);
+        if self.persist_prefs {
+            if self.applied_scale != 0 && self.ui_scale != self.applied_scale {
+                // Changed from the toolbar or View menu: remember it.
+                self.prefs.ui_scale = self.ui_scale;
+                self.prefs.save();
+            }
+            let fit = Self::fit_scale(self.prefs.ui_scale, phys_w, phys_h);
+            if fit != self.ui_scale {
+                self.ui_scale = fit;
+                self.viewport.needs_fit = true;
+            }
+            self.applied_scale = self.ui_scale;
+            self.autosave_tick();
+        }
         let (logical_w, logical_h) = Self::logical_fb_dims(phys_w, phys_h, self.ui_scale);
         self.fb.resize(logical_w, logical_h);
 

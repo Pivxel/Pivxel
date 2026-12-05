@@ -161,6 +161,18 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required": ["hex"] }
         }),
         json!({
+            "name": "shade",
+            "description": "Shade flat color areas on the active layer from a light direction, the pixel-art way: pixels within 'width' of each area's edge on the side away from the light get one darker, hue-shifted step; with highlight=true the edge facing the light gets one lighter step. Areas are same-color regions, so draw flat fills and outlines first, then shade. Reuses palette colors when a close one exists; very dark colors (outlines) are skipped unless named in 'only'. One undo step.",
+            "inputSchema": { "type": "object", "properties": {
+                "light": { "type": "string", "enum": ["top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"], "default": "top-left" },
+                "width": { "type": "integer", "minimum": 1, "maximum": 8, "default": 2, "description": "Shadow band thickness in pixels" },
+                "highlight": { "type": "boolean", "default": false },
+                "only": { "type": "string", "description": "Shade just this hex color" },
+                "skip": { "type": "array", "items": { "type": "string" }, "description": "Hex colors to leave alone" },
+                "add_to_palette": { "type": "boolean", "default": true, "description": "Add new shade colors to the palette" }
+            }, "required": [] }
+        }),
+        json!({
             "name": "export_gif",
             "description": "Export all frames as a looping animated GIF (frame delay from the document FPS). Keeps exact colors up to 255; pixels under 50% alpha become transparent.",
             "inputSchema": { "type": "object", "properties": {
@@ -209,6 +221,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "outline" => outline(args, state),
         "replace_color" => replace_color(args, state),
         "color_ramp" => color_ramp(args, state),
+        "shade" => shade(args, state),
         "export_gif" => export_gif(args, state),
         "export_cur" => export_cur(args, state),
         "lint" => lint_tool(args, state),
@@ -610,6 +623,74 @@ fn color_ramp(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResul
         }
     }
     Ok((tool_ok(json!({ "ramp_dark_to_light": hexes, "added_to_palette": mutated }).to_string()), mutated))
+}
+
+fn shade(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let light = match draw::parse_light(opt_str(args, "light")?.unwrap_or("top-left")) {
+        Ok(l) => l,
+        Err(e) => return Ok((tool_err(e), false)),
+    };
+    let width = match args.get("width") { None | Some(Value::Null) => 2, Some(_) => req_non_negative_u32(args, "width")? };
+    if !(1..=8).contains(&width) {
+        return Ok((tool_err("width must be between 1 and 8".into()), false));
+    }
+    let only = match args.get("only") {
+        None | Some(Value::Null) => None,
+        Some(_) => match color(args, "only")? { Ok(c) => Some(c), Err(e) => return Ok((tool_err(e), false)) },
+    };
+    let mut skip = Vec::new();
+    if let Some(v) = args.get("skip").filter(|v| !v.is_null()) {
+        let Some(items) = v.as_array() else { return Err((INVALID_PARAMS, "Parameter 'skip' must be an array".into())) };
+        for item in items {
+            let Some(s) = item.as_str() else { return Err((INVALID_PARAMS, "'skip' items must be hex strings".into())) };
+            match parse_hex_color(s) {
+                Ok(c) => skip.push(c),
+                Err(e) => return Ok((tool_err(e), false)),
+            }
+        }
+    }
+    let opts = draw::ShadeOptions { light, width, highlight: opt_bool(args, "highlight", false)?, only, skip };
+    let add = opt_bool(args, "add_to_palette", true)?;
+
+    let mut g = lock(state)?;
+    let mut report = draw::ShadeReport::default();
+    if let Err(e) = g.apply_edit(|doc| {
+        report = draw::shade(doc, &opts);
+        Ok(report.changed)
+    }) {
+        return Ok((tool_err(e), false));
+    }
+    let mut added = Vec::new();
+    if add && report.changed > 0 {
+        let mut pal = g.doc.palette.colors.clone();
+        for (_, d, l) in &report.colors {
+            for c in std::iter::once(*d).chain(*l) {
+                if !pal.contains(&c) {
+                    pal.push(c);
+                    added.push(c.to_hex());
+                }
+            }
+        }
+        if !added.is_empty() {
+            g.apply_set_palette(pal).map_err(|e| (INVALID_PARAMS, e))?;
+        }
+    }
+    if report.changed > 0 {
+        g.last_mcp_tool = Some("shade".into());
+    }
+    let colors: Vec<Value> = report
+        .colors
+        .iter()
+        .map(|(b, d, l)| json!({ "base": b.to_hex(), "shadow": d.to_hex(), "highlight": l.map(|c| c.to_hex()) }))
+        .collect();
+    let out = json!({
+        "changed": report.changed,
+        "layer": g.doc.active_layer_ref().name,
+        "frame": g.doc.active_frame,
+        "colors": colors,
+        "added_to_palette": added,
+    });
+    Ok((tool_ok(out.to_string()), report.changed > 0))
 }
 
 fn lint_tool(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {

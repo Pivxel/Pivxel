@@ -35,6 +35,7 @@ impl CursorKind {
             ToolKind::Line | ToolKind::Rect | ToolKind::Ellipse => CursorKind::Pencil,
             ToolKind::Select => CursorKind::Arrow,
             ToolKind::Move => CursorKind::Hand,
+            ToolKind::Shade => CursorKind::Pencil,
         }
     }
 

@@ -43,6 +43,7 @@ pub enum MenuAction {
     DeleteSelection,
     ToggleOnion,
     ToggleLayerLock,
+    Preferences,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -125,6 +126,8 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 item("Select All", "Ctrl+A", SelectAll, e),
                 item("Deselect", "Ctrl+D", Deselect, e && c.has_selection),
+                Entry::Sep,
+                item("Preferences...", "Ctrl+,", Preferences, true),
             ],
         ),
         (

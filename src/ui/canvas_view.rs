@@ -271,8 +271,8 @@ pub fn show_canvas_view(
     let vis = canvas_rect.intersect(avail_rect);
     let expected_len = (doc_w as usize).saturating_mul(doc_h as usize);
     if !vis.is_empty() && cache.pixels.len() == expected_len {
-        let light = RgbaColor::new(192, 188, 200, 255);
-        let dark = RgbaColor::new(144, 140, 154, 255);
+        let light = viewport.look.checker_light;
+        let dark = viewport.look.checker_dark;
         let checker_cell = if zoom >= 12.0 {
             (zoom * 0.5).floor().max(4.0) as i32
         } else {
@@ -304,10 +304,10 @@ pub fn show_canvas_view(
                     }
                     let i = row_offset + cx as usize;
                     if let Some(p) = cache.onion_prev.get(i).filter(|p| p.a > 0) {
-                        ui.buf.put_pixel(sx, sy, onion_tint(*p, (255, 70, 100)));
+                        ui.buf.put_pixel(sx, sy, onion_tint(*p, viewport.look.onion_prev));
                     }
                     if let Some(p) = cache.onion_next.get(i).filter(|p| p.a > 0) {
-                        ui.buf.put_pixel(sx, sy, onion_tint(*p, (60, 150, 255)));
+                        ui.buf.put_pixel(sx, sy, onion_tint(*p, viewport.look.onion_next));
                     }
                     if src.a > 0 {
                         ui.buf.put_pixel(sx, sy, src);
@@ -319,7 +319,7 @@ pub fn show_canvas_view(
 
     // Optional 1x1 pixel grid overlay
     if viewport.show_grid && zoom >= 3.0 && !vis.is_empty() {
-        let grid_col = RgbaColor::new(30, 28, 38, 95);
+        let grid_col = viewport.look.grid;
         let x_start = ((vis.x as f32 - canvas_x) / zoom)
             .floor()
             .clamp(0.0, doc_w as f32) as u32;

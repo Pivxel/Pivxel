@@ -9,6 +9,7 @@ pub mod menu_bar;
 pub mod new_sprite;
 pub mod palette_panel;
 pub mod pixui;
+pub mod preferences;
 pub mod renderer;
 pub mod skin;
 pub mod status_bar;
@@ -57,6 +58,8 @@ pub struct CanvasViewportState {
     pub onion_skin: bool,
     pub hovered_pixel: Option<(i32, i32)>,
     pub needs_fit: bool,
+    /// Checkerboard, grid and onion colors from Preferences.
+    pub look: crate::prefs::CanvasLook,
 }
 
 impl Default for CanvasViewportState {
@@ -68,6 +71,7 @@ impl Default for CanvasViewportState {
             onion_skin: false,
             hovered_pixel: None,
             needs_fit: true,
+            look: crate::prefs::CanvasLook::default(),
         }
     }
 }
@@ -204,5 +208,6 @@ pub fn tool_label(tool: ToolKind) -> &'static str {
         ToolKind::Ellipse => "Ellipse",
         ToolKind::Select => "Select",
         ToolKind::Move => "Move",
+        ToolKind::Shade => "Shade",
     }
 }

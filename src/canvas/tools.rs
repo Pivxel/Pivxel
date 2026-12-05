@@ -15,6 +15,8 @@ pub enum ToolKind {
     Ellipse,
     Select,
     Move,
+    /// Steps pixels one shade darker along the palette ramp (Shift: lighter).
+    Shade,
 }
 
 impl ToolKind {
@@ -97,6 +99,8 @@ pub struct ToolController {
     had_selection: bool,
     /// Select tool drag in progress.
     selecting: bool,
+    /// Shade brush: pixels already shaded in this stroke (each changes once per drag).
+    shaded: std::collections::HashSet<(i32, i32)>,
 }
 
 impl ToolController {
@@ -117,6 +121,7 @@ impl ToolController {
         self.layer_base = None;
         self.lifted = None;
         self.selecting = false;
+        self.shaded.clear();
     }
 
     pub fn begin_stroke(
@@ -177,6 +182,20 @@ impl ToolController {
                         self.stroke_revision = state.revision;
                         return true;
                     }
+                }
+                false
+            }
+            ToolKind::Shade => {
+                self.stroke_snapshot = Some(state.doc.clone());
+                self.stroke_revision = state.revision;
+                self.last_point = Some((x, y));
+                self.stroke_modified = false;
+                self.shaded.clear();
+                if self.shade_at(state, x, y) {
+                    self.stroke_modified = true;
+                    state.revision += 1;
+                    self.stroke_revision = state.revision;
+                    return true;
                 }
                 false
             }
@@ -251,6 +270,21 @@ impl ToolController {
         let points = bresenham_line(x0, y0, x, y);
         let mut step_modified = false;
 
+        if tool == ToolKind::Shade {
+            for (px, py) in points {
+                if self.shade_at(state, px, py) {
+                    self.stroke_modified = true;
+                    step_modified = true;
+                }
+            }
+            if step_modified {
+                state.revision += 1;
+                self.stroke_revision = state.revision;
+            }
+            self.last_point = Some((x, y));
+            return step_modified;
+        }
+
         for (px, py) in points {
             if state.selection.map_or(false, |s| !s.contains(px, py)) {
                 continue;
@@ -269,6 +303,20 @@ impl ToolController {
         }
         self.last_point = Some((x, y));
         step_modified
+    }
+
+    /// Shade brush: step one pixel darker (lighter with Shift) along the
+    /// palette ramp, once per stroke. Transparent pixels are left alone.
+    fn shade_at(&mut self, state: &mut StudioState, x: i32, y: i32) -> bool {
+        if state.selection.map_or(false, |s| !s.contains(x, y)) || !self.shaded.insert((x, y)) {
+            return false;
+        }
+        let Some(prev) = state.doc.get_pixel(x, y) else { return false };
+        if prev.a == 0 {
+            return false;
+        }
+        let next = state.doc.constrain(draw::shade_step(prev, &state.doc.palette.colors, !self.shift));
+        next != prev && state.doc.set_pixel(x, y, next)
     }
 
     /// Shapes and move: rebuild the layer from its state at drag start, then
@@ -342,6 +390,7 @@ impl ToolController {
         self.start = None;
         self.layer_base = None;
         self.lifted = None;
+        self.shaded.clear();
 
         if let Some(snap) = snapshot {
             if state.revision == expected_revision && modified {
