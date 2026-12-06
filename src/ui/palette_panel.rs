@@ -1,5 +1,6 @@
 use crate::canvas::SharedStudioState;
 
+use super::menu_bar::MenuAction;
 use super::pixui::{PixUi, Rect};
 use super::skin::{IconKind, COL_ACCENT_GOLD};
 
@@ -8,8 +9,9 @@ pub fn show_palette_panel(
     rect: Rect,
     shared_state: &SharedStudioState,
     scroll_y: &mut i32,
-) {
+) -> Option<MenuAction> {
     ui.panel(rect);
+    let mut action = None;
 
     let (colors, primary) = {
         let guard = shared_state.lock().expect("studio state lock");
@@ -50,7 +52,28 @@ pub fn show_palette_panel(
         }
     }
 
-    let well = Rect::new(rect.x + 5, btn_y + 19, rect.w - 10, rect.h - 42);
+    if ui.button(
+        Rect::new(rect.x + 5, btn_y + 17, half_w, 15),
+        "Load",
+        None,
+        false,
+        true,
+        Some("Load a palette (.gpl, .pal, .hex)"),
+    ) {
+        action = Some(MenuAction::LoadPalette);
+    }
+    if ui.button(
+        Rect::new(rect.x + 9 + half_w, btn_y + 17, half_w, 15),
+        "Save",
+        None,
+        false,
+        true,
+        Some("Save this palette (.gpl, .pal, .hex)"),
+    ) {
+        action = Some(MenuAction::SavePalette);
+    }
+
+    let well = Rect::new(rect.x + 5, btn_y + 36, rect.w - 10, rect.h - 59);
     ui.sunken(well);
 
     let inner = well.inset(3);
@@ -105,4 +128,5 @@ pub fn show_palette_panel(
             let _ = guard.apply_remove_palette_color(idx);
         }
     }
+    action
 }

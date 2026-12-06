@@ -67,6 +67,48 @@ pub fn bresenham_line(x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<(i32, i32)> {
     points
 }
 
+/// The pixel plus its mirror images when symmetry is on (no duplicates).
+pub fn mirrored_points(state: &StudioState, x: i32, y: i32) -> Vec<(i32, i32)> {
+    let (w, h) = (state.doc.width as i32, state.doc.height as i32);
+    let mut pts = vec![(x, y)];
+    if state.mirror_x {
+        pts.push((w - 1 - x, y));
+    }
+    if state.mirror_y {
+        let n = pts.len();
+        for i in 0..n {
+            pts.push((pts[i].0, h - 1 - pts[i].1));
+        }
+    }
+    pts.sort_unstable();
+    pts.dedup();
+    pts
+}
+
+/// Copy every pixel a shape changed to its mirror positions.
+fn mirror_changes(state: &mut StudioState, base: &[RgbaColor]) {
+    if !state.mirror_x && !state.mirror_y {
+        return;
+    }
+    let w = state.doc.width as i32;
+    let changed: Vec<(i32, i32, RgbaColor)> = state
+        .doc
+        .active_layer_ref()
+        .pixels
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| base.get(*i) != Some(p))
+        .map(|(i, p)| ((i as i32) % w, (i as i32) / w, *p))
+        .collect();
+    for (x, y, c) in changed {
+        for (mx, my) in mirrored_points(state, x, y) {
+            if (mx, my) != (x, y) {
+                state.doc.set_pixel(mx, my, c);
+            }
+        }
+    }
+}
+
 pub fn sample_eyedropper(state: &mut StudioState, x: i32, y: i32) -> Option<RgbaColor> {
     let composited = state.doc.composite_pixel(state.doc.active_frame, x, y)?;
     let sampled = if composited.a > 0 {
@@ -192,16 +234,11 @@ impl ToolController {
                 self.last_point = Some((x, y));
                 self.stroke_modified = false;
 
-                if state.selection.map_or(false, |s| !s.contains(x, y)) {
-                    return false;
-                }
-                if let Some(prev) = state.doc.get_pixel(x, y) {
-                    if prev != color && state.doc.set_pixel(x, y, color) {
-                        self.stroke_modified = true;
-                        state.revision += 1;
-                        self.stroke_revision = state.revision;
-                        return true;
-                    }
+                if self.put_pixel(state, x, y, color) {
+                    self.stroke_modified = true;
+                    state.revision += 1;
+                    self.stroke_revision = state.revision;
+                    return true;
                 }
                 false
             }
@@ -313,14 +350,9 @@ impl ToolController {
         }
 
         for (px, py) in points {
-            if state.selection.map_or(false, |s| !s.contains(px, py)) {
-                continue;
-            }
-            if let Some(prev) = state.doc.get_pixel(px, py) {
-                if prev != color && state.doc.set_pixel(px, py, color) {
-                    self.stroke_modified = true;
-                    step_modified = true;
-                }
+            if self.put_pixel(state, px, py, color) {
+                self.stroke_modified = true;
+                step_modified = true;
             }
         }
 
@@ -335,6 +367,14 @@ impl ToolController {
     /// Shade brush: step one pixel darker (lighter with Shift) along the
     /// palette ramp, once per stroke. Transparent pixels are left alone.
     fn shade_at(&mut self, state: &mut StudioState, x: i32, y: i32) -> bool {
+        let mut changed = false;
+        for (px, py) in mirrored_points(state, x, y) {
+            changed |= self.shade_one(state, px, py);
+        }
+        changed
+    }
+
+    fn shade_one(&mut self, state: &mut StudioState, x: i32, y: i32) -> bool {
         if state.selection.map_or(false, |s| !s.contains(x, y)) || !self.shaded.insert((x, y)) {
             return false;
         }
@@ -344,6 +384,23 @@ impl ToolController {
         }
         let next = state.doc.constrain(draw::shade_step(prev, &state.doc.palette.colors, !self.shift));
         next != prev && state.doc.set_pixel(x, y, next)
+    }
+
+    /// Set one pixel (and its symmetry copies) unless it is outside the
+    /// selection or already that color. True when anything changed.
+    fn put_pixel(&mut self, state: &mut StudioState, x: i32, y: i32, color: RgbaColor) -> bool {
+        let mut changed = false;
+        for (px, py) in mirrored_points(state, x, y) {
+            if state.selection.map_or(false, |s| !s.contains(px, py)) {
+                continue;
+            }
+            if let Some(prev) = state.doc.get_pixel(px, py) {
+                if prev != color && state.doc.set_pixel(px, py, color) {
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Shapes and move: rebuild the layer from its state at drag start, then
@@ -386,6 +443,7 @@ impl ToolController {
         }
         if tool.is_shape() {
             let base = self.layer_base.take().unwrap_or_default();
+            mirror_changes(state, &base);
             restore_outside_selection(state, &base);
             self.layer_base = Some(base);
         }

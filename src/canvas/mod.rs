@@ -9,6 +9,7 @@ pub mod reference;
 pub mod selection;
 pub mod tilemap;
 pub mod tools;
+pub mod transform;
 
 pub use reference::ReferenceImage;
 pub use selection::{Clip, Selection};
@@ -21,8 +22,9 @@ pub use document::{
 };
 pub use history::{History, MAX_HISTORY};
 pub use layer::{blend_over, Frame, Layer};
-pub use palette::{parse_hex_color, Palette, RgbaColor};
+pub use palette::{parse_hex_color, Palette, PaletteFormat, RgbaColor};
 pub use tools::{bresenham_line, sample_eyedropper, ToolController, ToolKind};
+pub use transform::Transform;
 
 pub type SharedStudioState = Arc<Mutex<StudioState>>;
 pub type RepaintCallback = Arc<dyn Fn() + Send + Sync>;
@@ -46,6 +48,9 @@ pub struct StudioState {
     pub tile_flags: u32,
     /// When set, the tile brush paints this terrain and auto-picks edges.
     pub active_terrain: Option<usize>,
+    /// Symmetry brush: strokes are mirrored across the canvas center (not saved).
+    pub mirror_x: bool,
+    pub mirror_y: bool,
 }
 
 impl Default for StudioState {
@@ -62,6 +67,8 @@ impl Default for StudioState {
             active_tile: 1,
             tile_flags: 0,
             active_terrain: None,
+            mirror_x: false,
+            mirror_y: false,
         }
     }
 }
@@ -306,6 +313,33 @@ impl StudioState {
         }
         self.delete_selection();
         true
+    }
+
+    /// Rotate, flip or scale the selection (or the whole active layer when
+    /// nothing is selected) as one undo step. The result stays centered on
+    /// where it was, and the selection grows or shrinks to match.
+    pub fn transform_selection(&mut self, op: Transform) -> Result<u32, String> {
+        if self.doc.active_layer_ref().locked {
+            return Err("The active layer is locked".to_string());
+        }
+        if self.doc.is_tile_layer() {
+            return Err("Transforms work on pixel layers, not tilemap layers".to_string());
+        }
+        let had_selection = self.selection.is_some();
+        let sel = self.selection.unwrap_or_else(|| Selection::all(&self.doc));
+        let sel = sel.clamped(self.doc.width, self.doc.height).ok_or("The selection is outside the canvas")?;
+        let clip = selection::copy_region(&self.doc, sel).ok_or("Nothing to transform")?;
+        let out = transform::apply(&clip, op)?;
+        let (nx, ny) = (sel.x + (sel.w as i32 - out.w as i32) / 2, sel.y + (sel.h as i32 - out.h as i32) / 2);
+        let n = self.apply_edit(|d| {
+            let cleared = selection::clear_region(d, sel);
+            Ok(cleared + selection::stamp(d, &out, nx, ny))
+        })?;
+        if had_selection {
+            self.selection = Some(Selection { x: nx, y: ny, w: out.w, h: out.h });
+            self.revision += 1;
+        }
+        Ok(n)
     }
 
     /// Stamp the clipboard at the selection's corner (or the top-left) and

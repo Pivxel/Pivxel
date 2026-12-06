@@ -16,6 +16,7 @@ pub mod status_bar;
 pub mod tilemap_ui;
 pub mod timeline_panel;
 pub mod toolbar;
+pub mod transform_modal;
 
 use std::time::Instant;
 

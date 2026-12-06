@@ -22,7 +22,7 @@ pub fn show_toolbar(
 ) {
     ui.panel(rect);
 
-    let (primary_color, can_undo, can_redo, doc_w, doc_h) = {
+    let (primary_color, can_undo, can_redo, doc_w, doc_h, mirror_x, mirror_y, tile_layer) = {
         let guard = shared_state.lock().expect("studio state lock");
         (
             guard.primary_color,
@@ -30,6 +30,9 @@ pub fn show_toolbar(
             guard.history.can_redo(),
             guard.doc.width,
             guard.doc.height,
+            guard.mirror_x,
+            guard.mirror_y,
+            guard.doc.is_tile_layer(),
         )
     };
 
@@ -154,6 +157,22 @@ pub fn show_toolbar(
         viewport.onion_skin = !viewport.onion_skin;
     }
     x += 20;
+
+    for (label, on, tip, mx) in [
+        ("MX", mirror_x, "Symmetry: mirror strokes left/right across the canvas center (H)", true),
+        ("MY", mirror_y, "Symmetry: mirror strokes up/down across the canvas center (J)", false),
+    ] {
+        if ui.button(Rect::new(x, y, 20, h), label, None, on, !tile_layer, Some(tip)) {
+            let mut guard = shared_state.lock().expect("studio state lock");
+            if mx {
+                guard.mirror_x = !guard.mirror_x;
+            } else {
+                guard.mirror_y = !guard.mirror_y;
+            }
+            guard.revision += 1;
+        }
+        x += 22;
+    }
 
     if ui.button(
         Rect::new(x, y, 15, h),

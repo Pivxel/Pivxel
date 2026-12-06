@@ -173,6 +173,32 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required": [] }
         }),
         json!({
+            "name": "transform",
+            "description": "Rotate, flip or scale the selection, or the whole active layer when nothing is selected, as one undo step. It stays centered where it was. 'rotate' takes any angle in degrees (clockwise) and uses RotSprite-style rotation, so edges stay crisp and no new colors appear; the box grows to fit. 'scale' needs width and height (nearest-neighbor). Give x, y, w, h to select the region first (the selection is kept afterwards, matching the result's new size).",
+            "inputSchema": { "type": "object", "properties": {
+                "op": { "type": "string", "enum": ["rotate_cw", "rotate_ccw", "rotate_180", "flip_x", "flip_y", "rotate", "scale"] },
+                "angle": { "type": "number", "description": "Degrees clockwise, for op 'rotate'" },
+                "width": { "type": "integer", "minimum": 1, "description": "New width, for op 'scale'" },
+                "height": { "type": "integer", "minimum": 1, "description": "New height, for op 'scale'" },
+                "x": int, "y": int, "w": int, "h": int
+            }, "required": ["op"] }
+        }),
+        json!({
+            "name": "load_palette",
+            "description": "Replace the palette with colors from a .gpl (GIMP/Aseprite), JASC .pal or plain .hex file (one RRGGBB per line, as downloaded from Lospec). Duplicates are dropped. Returns the colors.",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string" }
+            }, "required": ["path"] }
+        }),
+        json!({
+            "name": "save_palette",
+            "description": "Write the current palette to a file. Format comes from the extension (.gpl, .pal, anything else = .hex) unless 'format' is given.",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string" },
+                "format": { "type": "string", "enum": ["gpl", "pal", "hex"] }
+            }, "required": ["path"] }
+        }),
+        json!({
             "name": "export_gif",
             "description": "Export all frames as a looping animated GIF (frame delay from the document FPS). Keeps exact colors up to 255; pixels under 50% alpha become transparent.",
             "inputSchema": { "type": "object", "properties": {
@@ -222,6 +248,9 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "replace_color" => replace_color(args, state),
         "color_ramp" => color_ramp(args, state),
         "shade" => shade(args, state),
+        "transform" => transform(args, state),
+        "load_palette" => load_palette(args, state),
+        "save_palette" => save_palette(args, state),
         "export_gif" => export_gif(args, state),
         "export_cur" => export_cur(args, state),
         "lint" => lint_tool(args, state),
@@ -716,6 +745,88 @@ fn lint_tool(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult
     let report = lint(&pixels, doc.width, doc.height, &LintOptions { palette, max_issues });
     let text = serde_json::to_string(&report).map_err(|e| (INVALID_PARAMS, e.to_string()))?;
     Ok((tool_ok(text), false))
+}
+
+fn transform(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    use crate::canvas::{Selection, Transform};
+    let op_name = req_str(args, "op")?;
+    let region = if args.get("x").map_or(false, |v| !v.is_null()) {
+        let (x, y, w, h) = (req_i32(args, "x")?, req_i32(args, "y")?, req_i32(args, "w")?, req_i32(args, "h")?);
+        if w < 1 || h < 1 {
+            return Ok((tool_err("w and h must be at least 1".into()), false));
+        }
+        Some(Selection { x, y, w: w as u32, h: h as u32 })
+    } else {
+        None
+    };
+    let op = match op_name {
+        "rotate_cw" => Transform::Rotate90Cw,
+        "rotate_ccw" => Transform::Rotate90Ccw,
+        "rotate_180" => Transform::Rotate180,
+        "flip_x" => Transform::FlipH,
+        "flip_y" => Transform::FlipV,
+        "rotate" => match opt_f64(args, "angle")? {
+            Some(a) => Transform::Rotate(a as f32),
+            None => return Ok((tool_err("op 'rotate' needs 'angle' (degrees)".into()), false)),
+        },
+        "scale" => {
+            if !args.contains_key("width") || !args.contains_key("height") {
+                return Ok((tool_err("op 'scale' needs 'width' and 'height'".into()), false));
+            }
+            Transform::ScaleTo(req_non_negative_u32(args, "width")?, req_non_negative_u32(args, "height")?)
+        }
+        other => return Ok((tool_err(format!("Unknown transform op '{}'", other)), false)),
+    };
+    let mut g = lock(state)?;
+    let previous = g.selection;
+    if region.is_some() {
+        g.selection = region;
+    }
+    match g.transform_selection(op) {
+        Ok(n) => {
+            g.last_mcp_tool = Some("transform".to_string());
+            let sel = g.selection.map(|s| json!({ "x": s.x, "y": s.y, "w": s.w, "h": s.h }));
+            Ok((tool_ok(json!({ "changed": n, "selection": sel }).to_string()), true))
+        }
+        Err(e) => {
+            g.selection = previous;
+            Ok((tool_err(e), false))
+        }
+    }
+}
+
+fn load_palette(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let path = req_str(args, "path")?;
+    let colors = match crate::canvas::palette::load_palette_file(Path::new(path)) {
+        Ok(c) => c,
+        Err(e) => return Ok((tool_err(e), false)),
+    };
+    let mut g = lock(state)?;
+    match g.apply_set_palette(colors.clone()) {
+        Ok(()) => {
+            g.last_mcp_tool = Some("load_palette".to_string());
+            let hexes: Vec<String> = colors.iter().map(|c| c.to_hex()).collect();
+            Ok((tool_ok(json!({ "count": hexes.len(), "palette": hexes }).to_string()), true))
+        }
+        Err(e) => Ok((tool_err(e), false)),
+    }
+}
+
+fn save_palette(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    use crate::canvas::palette::{save_palette_file, PaletteFormat};
+    let path = req_str(args, "path")?;
+    let format = match opt_str(args, "format")? {
+        Some("gpl") => PaletteFormat::Gpl,
+        Some("pal") => PaletteFormat::Pal,
+        Some("hex") => PaletteFormat::Hex,
+        Some(other) => return Ok((tool_err(format!("Unknown palette format '{}'", other)), false)),
+        None => PaletteFormat::from_path(Path::new(path)),
+    };
+    let g = lock(state)?;
+    match save_palette_file(Path::new(path), &g.doc.palette.colors, format) {
+        Ok(()) => Ok((tool_ok(json!({ "path": path, "format": format.extension(), "count": g.doc.palette.colors.len() }).to_string()), false)),
+        Err(e) => Ok((tool_err(e), false)),
+    }
 }
 
 fn export_gif(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {

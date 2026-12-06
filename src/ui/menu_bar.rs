@@ -46,6 +46,18 @@ pub enum MenuAction {
     Preferences,
     NewTilemapLayer,
     ConvertToTilemap,
+    LoadPalette,
+    SavePalette,
+    TfCw,
+    TfCcw,
+    Tf180,
+    TfFlipH,
+    TfFlipV,
+    TfDouble,
+    TfHalf,
+    TfCustom,
+    ToggleMirrorX,
+    ToggleMirrorY,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -64,6 +76,10 @@ pub struct MenuContext {
     pub onion: bool,
     pub layer_locked: bool,
     pub tile_layer: bool,
+    /// A pixel layer that isn't locked, so transforms can run.
+    pub can_transform: bool,
+    pub mirror_x: bool,
+    pub mirror_y: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -140,6 +156,9 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 item("Load Reference...", "", LoadReference, e),
                 item("Clear Reference", "", ClearReference, e && c.has_reference),
+                Entry::Sep,
+                item("Load Palette...", "", LoadPalette, e),
+                item("Save Palette...", "", SavePalette, e),
             ],
         ),
         (
@@ -154,6 +173,23 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 item("Flip Horizontal", "", FlipLayerH, e && !c.tile_layer),
                 item("Flip Vertical", "", FlipLayerV, e && !c.tile_layer),
+            ],
+        ),
+        (
+            "Transform",
+            vec![
+                item("Rotate 90 CW", "", TfCw, e && c.can_transform),
+                item("Rotate 90 CCW", "", TfCcw, e && c.can_transform),
+                item("Rotate 180", "", Tf180, e && c.can_transform),
+                item("Flip Horizontal", "", TfFlipH, e && c.can_transform),
+                item("Flip Vertical", "", TfFlipV, e && c.can_transform),
+                Entry::Sep,
+                item("Scale 2x", "", TfDouble, e && c.can_transform),
+                item("Scale 1/2", "", TfHalf, e && c.can_transform),
+                item("Rotate / Scale...", "", TfCustom, e && c.can_transform),
+                Entry::Sep,
+                check("Mirror Left/Right", "H", ToggleMirrorX, e && !c.tile_layer, c.mirror_x),
+                check("Mirror Up/Down", "J", ToggleMirrorY, e && !c.tile_layer, c.mirror_y),
             ],
         ),
         (

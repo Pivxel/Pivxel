@@ -1,6 +1,6 @@
 [package]
 name = "pivxel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Pivxel/Pivxel.git"
@@ -21,3 +21,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 ureq = { version = "2", default-features = false, features = ["json"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

@@ -53,6 +53,9 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Shading**: A Shade brush (`D`) that steps pixels darker or lighter along the palette, and a `shade` MCP tool that lights whole sprites from a direction with hue-shifted shadows.
 - **Preferences** (`Ctrl+,`): UI scale 1x-4x, grid strength, checkerboard colors, colorblind-friendly onion-skin colors, default new-sprite size and FPS, MCP server on/off and port, a one-click Claude Code setup command, and autosave.
 - **Tilemaps**: Tilemap layers that share one tileset (Layer > New Tilemap Layer, or Convert to Tilemap to cut an image into deduplicated tiles). Paint tiles with Pencil, Eraser, Line, Rect and Bucket, edit a tile and every copy updates, flip and rotate tiles (`X` / `Y` / `R`), animate tiles, and auto-tile with 16-tile terrains that pick edges and corners for you. Exports a tileset PNG plus a Tiled `.tmj` map for Godot, Unity and MonoGame.
+- **Symmetry Drawing**: Turn on `MX` (`H`) and/or `MY` (`J`) in the toolbar and Pencil, Eraser, Shade, Line, Rectangle and Ellipse strokes are mirrored across the canvas center, with a dashed guide showing the axes. It is off on tilemap layers.
+- **Rotate & Scale Selections**: The Transform menu rotates 90° / 180°, flips, doubles or halves the selection (or the whole layer when nothing is selected), and Rotate / Scale… takes any angle or exact size. Free rotation is RotSprite-style (Scale2x, nearest-neighbor rotate, shrink), so edges stay crisp and no new colors appear.
+- **Palette Import & Export**: Load and save palettes as GIMP / Aseprite `.gpl`, JASC `.pal` or plain `.hex` (what Lospec downloads) from the palette panel or the Sprite menu.
 
 ---
 
@@ -168,6 +171,9 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `export_gif` | `path` *(required)*, `scale` *(1..8)* | Looping animated GIF of all frames with exact colors (up to 255) and 1-bit transparency; frame delay comes from the FPS. |
 | `export_cur` | `path` *(required)*, `hotspot_x`, `hotspot_y`, `scale` *(1..8, default 2)*, `frame_index` | Windows `.cur` cursor (32-bit with alpha) from one frame; the hotspot is the pixel that clicks, and the scaled size must fit 256×256. |
 | `lint` | `target`, `frame_index`, `check_palette`, `max_issues` | Finds stray pixels, specks, L-shaped double corners, semi-transparent pixels, near-duplicate and off-palette colors, with coordinates. |
+| `transform` | `op` *(rotate_cw, rotate_ccw, rotate_180, flip_x, flip_y, rotate, scale)*, `angle`, `width`, `height`, `x`, `y`, `w`, `h` | Rotate, flip or scale the selection (or the whole active layer) as one undo step. `rotate` takes any angle with RotSprite-style crisp edges; `scale` is nearest-neighbor to an exact size. x, y, w, h select the region first. |
+| `load_palette` | `path` *(required)* | Replace the palette from a `.gpl`, JASC `.pal` or `.hex` file. |
+| `save_palette` | `path` *(required)*, `format` *(gpl, pal, hex; default from extension)* | Write the palette to a file. |
 
 ---
 

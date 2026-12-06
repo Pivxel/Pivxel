@@ -378,6 +378,32 @@ pub fn show_canvas_view(
         }
     }
 
+    // Symmetry axes (dashed, through the canvas center)
+    let (axis_x, axis_y) = {
+        let g = shared_state.lock().expect("studio state lock");
+        let on = !g.doc.is_tile_layer();
+        (g.mirror_x && on, g.mirror_y && on)
+    };
+    if (axis_x || axis_y) && !vis.is_empty() {
+        let col = RgbaColor::new(90, 220, 255, 230);
+        if axis_x {
+            let sx = (canvas_x + doc_w as f32 * zoom / 2.0).floor() as i32;
+            for sy in vis.y..vis.bottom() {
+                if (sy / 3) % 2 == 0 {
+                    ui.buf.put_pixel(sx, sy, col);
+                }
+            }
+        }
+        if axis_y {
+            let sy = (canvas_y + doc_h as f32 * zoom / 2.0).floor() as i32;
+            for sx in vis.x..vis.right() {
+                if (sx / 3) % 2 == 0 {
+                    ui.buf.put_pixel(sx, sy, col);
+                }
+            }
+        }
+    }
+
     // Tilemap layer: tile grid, a ghost of the brush tile, and a cell reticle.
     let tile_info = {
         let g = shared_state.lock().expect("studio state lock");

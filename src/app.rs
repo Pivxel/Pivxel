@@ -128,6 +128,7 @@ pub struct PivxelApp {
     pub export_modal: ExportModalState,
     pub prefs_modal: crate::ui::preferences::PreferencesModalState,
     pub tilemap_modal: crate::ui::tilemap_ui::TilemapModalState,
+    pub transform_modal: crate::ui::transform_modal::TransformModalState,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
     tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
     pub mcp_status: McpStatus,
@@ -210,6 +211,7 @@ impl PivxelApp {
             export_modal: ExportModalState::default(),
             prefs_modal: Default::default(),
             tilemap_modal: Default::default(),
+            transform_modal: Default::default(),
             tile_dialogs: Default::default(),
             tileset_panel: Default::default(),
             mcp_status,
@@ -436,6 +438,9 @@ impl PivxelApp {
             onion: self.viewport.onion_skin,
             layer_locked: g.doc.active_layer_ref().locked,
             tile_layer: g.doc.is_tile_layer(),
+            can_transform: !g.doc.is_tile_layer() && !g.doc.active_layer_ref().locked,
+            mirror_x: g.mirror_x,
+            mirror_y: g.mirror_y,
         }
     }
 
@@ -762,11 +767,79 @@ impl PivxelApp {
                 let name = g.doc.active_layer_ref().name.clone();
                 let _ = g.apply_manage_layer("toggle_lock", &name);
             }
+            LoadPalette => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Palette (.gpl, .pal, .hex)", &["gpl", "pal", "hex", "txt"])
+                    .pick_file()
+                {
+                    match crate::canvas::palette::load_palette_file(&p) {
+                        Ok(colors) => {
+                            let n = colors.len();
+                            let result = state.lock().expect("studio state lock").apply_set_palette(colors);
+                            self.set_notice(result.map(|_| format!("Loaded {} colors from {}", n, project::display_name(Some(&p)))));
+                        }
+                        Err(e) => self.set_notice(Err(e)),
+                    }
+                }
+            }
+            SavePalette => {
+                if let Some(mut p) = rfd::FileDialog::new()
+                    .add_filter("GIMP / Aseprite palette (.gpl)", &["gpl"])
+                    .add_filter("JASC palette (.pal)", &["pal"])
+                    .add_filter("Hex list (.hex)", &["hex"])
+                    .set_file_name("palette.gpl")
+                    .save_file()
+                {
+                    if p.extension().is_none() {
+                        p.set_extension("gpl");
+                    }
+                    let colors = state.lock().expect("studio state lock").doc.palette.colors.clone();
+                    let format = crate::canvas::PaletteFormat::from_path(&p);
+                    let result = crate::canvas::palette::save_palette_file(&p, &colors, format);
+                    self.set_notice(result.map(|_| format!("Saved {} colors to {}", colors.len(), project::display_name(Some(&p)))));
+                }
+            }
+            TfCw | TfCcw | Tf180 | TfFlipH | TfFlipV | TfDouble | TfHalf => {
+                use crate::canvas::Transform;
+                self.tool_ctrl.abort_stroke();
+                let mut g = state.lock().expect("studio state lock");
+                let (w, h) = g.selection.map_or((g.doc.width, g.doc.height), |s| (s.w, s.h));
+                let op = match action {
+                    TfCw => Transform::Rotate90Cw,
+                    TfCcw => Transform::Rotate90Ccw,
+                    Tf180 => Transform::Rotate180,
+                    TfFlipH => Transform::FlipH,
+                    TfFlipV => Transform::FlipV,
+                    TfDouble => Transform::ScaleTo(w * 2, h * 2),
+                    _ => Transform::ScaleTo(w.div_ceil(2), h.div_ceil(2)),
+                };
+                let result = g.transform_selection(op);
+                drop(g);
+                if let Err(e) = result {
+                    self.set_notice(Err(e));
+                }
+            }
+            TfCustom => {
+                let g = state.lock().expect("studio state lock");
+                let (w, h) = g.selection.map_or((g.doc.width, g.doc.height), |s| (s.w, s.h));
+                drop(g);
+                self.focused_input = None;
+                self.transform_modal.open_for(w, h);
+            }
+            ToggleMirrorX | ToggleMirrorY => {
+                let mut g = state.lock().expect("studio state lock");
+                if action == ToggleMirrorX {
+                    g.mirror_x = !g.mirror_x;
+                } else {
+                    g.mirror_y = !g.mirror_y;
+                }
+                g.revision += 1;
+            }
         }
     }
 
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -776,6 +849,7 @@ impl PivxelApp {
                     self.prefs_modal.open = false;
                     self.tile_dialogs.close_all();
                     self.tilemap_modal.open = false;
+                    self.transform_modal.open = false;
                 }
             }
             return;
@@ -832,6 +906,12 @@ impl PivxelApp {
                             g.tile_flags = transform_flags(g.tile_flags, op, square);
                             g.active_terrain = None;
                             g.revision += 1;
+                        }
+                    }
+                    if matches!(lower, 'h' | 'j') {
+                        let tile = self.shared_state.lock().expect("studio state lock").doc.is_tile_layer();
+                        if !tile {
+                            self.perform_menu(if lower == 'h' { MenuAction::ToggleMirrorX } else { MenuAction::ToggleMirrorY });
                         }
                     }
                     let next_tool = match lower {
@@ -958,7 +1038,8 @@ impl PivxelApp {
             || self.export_modal.open
             || self.prefs_modal.open
             || self.tile_dialogs.any_open()
-            || self.tilemap_modal.open;
+            || self.tilemap_modal.open
+            || self.transform_modal.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -1016,6 +1097,7 @@ impl PivxelApp {
         let sprite_label = self.sprite_label();
 
         let mut menu_action = None;
+        let mut palette_action: Option<MenuAction> = None;
 
         let tab_action;
         let mut home_action = None;
@@ -1038,7 +1120,7 @@ impl PivxelApp {
             };
 
             if editor {
-                show_palette_panel(&mut ui, palette_rect, &self.shared_state, &mut self.palette_scroll);
+                palette_action = show_palette_panel(&mut ui, palette_rect, &self.shared_state, &mut self.palette_scroll);
                 if color_h > 0 {
                     show_color_panel(&mut ui, color_rect, &self.shared_state, &mut self.color_wheel);
                 }
@@ -1123,6 +1205,7 @@ impl PivxelApp {
                     &mut self.new_canvas_modal,
                 );
                 show_export_modal(&mut ui, &self.shared_state, &mut self.export_modal);
+                crate::ui::transform_modal::show_transform_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.transform_modal);
                 if let Some(p) = crate::ui::preferences::show_preferences_modal(&mut ui, &mut self.prefs_modal) {
                     saved_prefs = Some(p);
                 }
@@ -1173,6 +1256,9 @@ impl PivxelApp {
         if let Some(a) = menu_action {
             self.perform_menu(a);
         }
+        if let Some(a) = palette_action {
+            self.perform_menu(a);
+        }
 
         if !self.new_canvas_modal.open
             && matches!(self.focused_input, Some("nc_width" | "nc_height" | "nc_bg"))
@@ -1180,6 +1266,9 @@ impl PivxelApp {
             self.focused_input = None;
         }
         if !self.export_modal.open && matches!(self.focused_input, Some("exp_cols" | "exp_path")) {
+            self.focused_input = None;
+        }
+        if !self.transform_modal.open && matches!(self.focused_input, Some("tf_angle" | "tf_w" | "tf_h")) {
             self.focused_input = None;
         }
         if !self.prefs_modal.open && self.focused_input == Some("pref_port") {
