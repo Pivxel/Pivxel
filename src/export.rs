@@ -556,3 +556,95 @@ mod gif_tests {
         assert_eq!(parse_hotspot("4"), None);
     }
 }
+
+// ---------------- tilemaps ----------------
+
+pub struct TilemapExportInfo {
+    pub image_path: std::path::PathBuf,
+    pub layers: usize,
+    pub tiles: usize,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+/// Write the tileset as a PNG next to `map_path` and the frame's tilemap layers
+/// as a Tiled JSON map (.tmj), which Godot, Unity and MonoGame importers read.
+pub fn export_tilemap_files(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    scale: u32,
+    map_path: &Path,
+) -> Result<TilemapExportInfo, String> {
+    let ts = doc.tileset.as_ref().ok_or("This sprite has no tileset")?;
+    let frame = doc.frames.get(frame_idx).ok_or("Frame out of range")?;
+    let tile_layers: Vec<_> = frame.layers.iter().filter(|l| l.tiles.is_some()).collect();
+    if tile_layers.is_empty() {
+        return Err("No tilemap layers to export".into());
+    }
+    if !(1..=8).contains(&scale) {
+        return Err("Scale must be between 1 and 8".into());
+    }
+    let n = ts.tiles.len().max(1);
+    let columns = ((n as f64).sqrt().ceil() as u32).clamp(1, 16);
+    let sheet_rows = (n as u32).div_ceil(columns);
+    let (sw, sh) = (columns * ts.tile_w, sheet_rows * ts.tile_h);
+    let mut sheet = vec![RgbaColor::TRANSPARENT; (sw * sh) as usize];
+    for (i, tile) in ts.tiles.iter().enumerate() {
+        let (ox, oy) = ((i as u32 % columns) * ts.tile_w, (i as u32 / columns) * ts.tile_h);
+        for y in 0..ts.tile_h {
+            for x in 0..ts.tile_w {
+                sheet[((oy + y) * sw + ox + x) as usize] = tile[(y * ts.tile_w + x) as usize];
+            }
+        }
+    }
+    let (iw, ih, rgba) = scale_nearest(&sheet, sw, sh, scale)?;
+    let png = encode_rgba_png(iw, ih, &rgba)?;
+    let image_path = map_path.with_extension("png");
+    let image_name = image_path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tileset.png".into());
+
+    let first = tile_layers[0].tiles.as_ref().expect("filtered");
+    let (cols, rows) = (first.cols, first.rows);
+    let layers: Vec<serde_json::Value> = tile_layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let g = l.tiles.as_ref().expect("filtered");
+            serde_json::json!({
+                "id": i + 1, "name": l.name, "type": "tilelayer",
+                "width": g.cols, "height": g.rows, "x": 0, "y": 0,
+                "opacity": l.opacity as f64 / 255.0, "visible": l.visible,
+                "data": g.cells,
+            })
+        })
+        .collect();
+    let map = serde_json::json!({
+        "type": "map", "version": "1.10", "tiledversion": "1.10.2",
+        "orientation": "orthogonal", "renderorder": "right-down", "infinite": false,
+        "width": cols, "height": rows,
+        "tilewidth": ts.tile_w * scale, "tileheight": ts.tile_h * scale,
+        "nextlayerid": layers.len() + 1, "nextobjectid": 1,
+        "layers": layers,
+        "tilesets": [{
+            "firstgid": 1, "name": "tiles", "image": image_name,
+            "imagewidth": iw, "imageheight": ih,
+            "tilewidth": ts.tile_w * scale, "tileheight": ts.tile_h * scale,
+            "tilecount": ts.tiles.len(), "columns": columns, "margin": 0, "spacing": 0,
+            "tiles": ts.anims.iter().map(|a| serde_json::json!({
+                "id": a.tile - 1,
+                "animation": a.frames.iter().map(|f| serde_json::json!({ "tileid": f - 1, "duration": a.ms })).collect::<Vec<_>>()
+            })).collect::<Vec<_>>()
+        }]
+    });
+    if let Some(parent) = map_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+    std::fs::write(&image_path, png).map_err(|e| format!("Failed to write tileset PNG: {}", e))?;
+    let text = serde_json::to_vec_pretty(&map).map_err(|e| e.to_string())?;
+    std::fs::write(map_path, text).map_err(|e| format!("Failed to write map: {}", e))?;
+    Ok(TilemapExportInfo { image_path, layers: tile_layers.len(), tiles: ts.tiles.len(), cols, rows })
+}

@@ -36,6 +36,7 @@ pub fn normalize(doc: &mut CanvasDocument) {
     if doc.palette.colors.is_empty() {
         doc.palette = Palette::default();
     }
+    doc.normalize_tilemaps();
 }
 
 pub fn load_project(path: &Path) -> Result<CanvasDocument, String> {

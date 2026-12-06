@@ -11,10 +11,7 @@ use super::tools::bresenham_line;
 fn put(doc: &mut CanvasDocument, x: i32, y: i32, c: RgbaColor) -> u32 {
     let c = doc.constrain(c);
     match doc.get_pixel(x, y) {
-        Some(old) if old != c => {
-            doc.set_pixel(x, y, c);
-            1
-        }
+        Some(old) if old != c => doc.set_pixel(x, y, c) as u32,
         _ => 0,
     }
 }

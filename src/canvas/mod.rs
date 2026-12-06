@@ -7,6 +7,7 @@ pub mod lint;
 pub mod palette;
 pub mod reference;
 pub mod selection;
+pub mod tilemap;
 pub mod tools;
 
 pub use reference::ReferenceImage;
@@ -39,6 +40,12 @@ pub struct StudioState {
     pub selection: Option<Selection>,
     /// Pixels from the last copy or cut.
     pub clipboard: Option<Clip>,
+    /// Tile the tilemap brush paints with (1-based; 0 erases).
+    pub active_tile: u32,
+    /// Flip/rotate flags stamped with the brush tile (tilemap::FLIP_*).
+    pub tile_flags: u32,
+    /// When set, the tile brush paints this terrain and auto-picks edges.
+    pub active_terrain: Option<usize>,
 }
 
 impl Default for StudioState {
@@ -52,6 +59,9 @@ impl Default for StudioState {
             reference: None,
             selection: None,
             clipboard: None,
+            active_tile: 1,
+            tile_flags: 0,
+            active_terrain: None,
         }
     }
 }
@@ -59,6 +69,17 @@ impl Default for StudioState {
 impl StudioState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The value a tile brush stamps: tile id plus flip/rotate flags.
+    pub fn tile_brush(&self) -> u32 {
+        if self.active_tile == 0 { 0 } else { self.active_tile | self.tile_flags }
+    }
+
+    /// The brush terrain, if it still exists.
+    pub fn brush_terrain(&self) -> Option<usize> {
+        let n = self.doc.tileset.as_ref().map_or(0, |t| t.terrains.len());
+        self.active_terrain.filter(|t| *t < n)
     }
 
     pub fn new_shared() -> SharedStudioState {

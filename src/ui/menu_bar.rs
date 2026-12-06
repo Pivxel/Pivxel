@@ -44,6 +44,8 @@ pub enum MenuAction {
     ToggleOnion,
     ToggleLayerLock,
     Preferences,
+    NewTilemapLayer,
+    ConvertToTilemap,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -61,6 +63,7 @@ pub struct MenuContext {
     pub has_clipboard: bool,
     pub onion: bool,
     pub layer_locked: bool,
+    pub tile_layer: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -146,8 +149,11 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 item("Delete Layer", "", DeleteLayer, e && c.many_layers),
                 check("Lock Layer", "", ToggleLayerLock, e, c.layer_locked),
                 Entry::Sep,
-                item("Flip Horizontal", "", FlipLayerH, e),
-                item("Flip Vertical", "", FlipLayerV, e),
+                item("New Tilemap Layer...", "", NewTilemapLayer, e),
+                item("Convert to Tilemap...", "", ConvertToTilemap, e && !c.tile_layer),
+                Entry::Sep,
+                item("Flip Horizontal", "", FlipLayerH, e && !c.tile_layer),
+                item("Flip Vertical", "", FlipLayerV, e && !c.tile_layer),
             ],
         ),
         (

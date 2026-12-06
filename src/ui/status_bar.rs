@@ -32,6 +32,10 @@ pub fn show_status_bar(
             guard.doc.active_layer_ref().name.clone(),
         )
     };
+    let tile_pos = viewport.hovered_pixel.and_then(|(px, py)| {
+        let g = shared_state.lock().expect("studio state lock");
+        g.doc.tile_at(px, py)
+    });
 
     let ty = rect.y + (rect.h - GLYPH_H) / 2;
     let mut x = rect.x + 6;
@@ -47,9 +51,13 @@ pub fn show_status_bar(
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
 
-    let pos = match viewport.hovered_pixel {
+    let pos = match (tile_pos, viewport.hovered_pixel) {
+        (Some((c, r, 0)), _) => format!("Cell {},{} empty", c, r),
+        (Some((c, r, id)), _) => format!("Cell {},{} tile {}", c, r, id),
+        (None, hp) => match hp {
         Some((px, py)) => format!("({},{})", px, py),
         None => "(-,-)".to_string(),
+        },
     };
     ui.buf.draw_text(x, ty, &pos, COL_TEXT);
     x += measure_text(&pos) + 6;

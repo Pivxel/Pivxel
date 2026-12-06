@@ -127,6 +127,9 @@ pub struct PivxelApp {
     pub new_canvas_modal: NewCanvasModalState,
     pub export_modal: ExportModalState,
     pub prefs_modal: crate::ui::preferences::PreferencesModalState,
+    pub tilemap_modal: crate::ui::tilemap_ui::TilemapModalState,
+    pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
+    tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
     pub mcp_status: McpStatus,
     pub mcp_port: Option<u16>,
     _http_handle: Option<McpHttpServerHandle>,
@@ -206,6 +209,9 @@ impl PivxelApp {
             new_canvas_modal: NewCanvasModalState::default(),
             export_modal: ExportModalState::default(),
             prefs_modal: Default::default(),
+            tilemap_modal: Default::default(),
+            tile_dialogs: Default::default(),
+            tileset_panel: Default::default(),
             mcp_status,
             mcp_port,
             _http_handle: http_handle,
@@ -298,6 +304,49 @@ impl PivxelApp {
             }
             "menu" => self.menu.open = Some(0),
             "prefs" => self.prefs_modal.open_with(&self.prefs),
+            "tiles" | "tile_edit" | "tile_terrain" | "tile_anim" => {
+                let mut g = self.shared_state.lock().unwrap();
+                g.doc = CanvasDocument::new_canvas(64, 48, RgbaColor::TRANSPARENT).unwrap();
+                g.doc.add_tilemap_layer("Ground", 8, 8).unwrap();
+                let grass = RgbaColor::rgb(92, 168, 72);
+                let water = RgbaColor::rgb(60, 120, 210);
+                let mut t1 = vec![grass; 64];
+                t1[9] = RgbaColor::rgb(140, 210, 90);
+                t1[44] = RgbaColor::rgb(140, 210, 90);
+                let mut t2 = vec![water; 64];
+                t2[18] = RgbaColor::rgb(150, 200, 255);
+                t2[19] = RgbaColor::rgb(150, 200, 255);
+                let t3: Vec<RgbaColor> = (0..64).map(|i| if (i % 8 + i / 8) % 3 == 0 { RgbaColor::rgb(150, 110, 70) } else { RgbaColor::rgb(190, 150, 100) }).collect();
+                for t in [t1, t2, t3] {
+                    g.doc.add_tile(Some(t)).unwrap();
+                }
+                g.doc.fill_tile_rect(0, 0, 7, 5, 1);
+                g.doc.fill_tile_rect(4, 1, 6, 3, 2);
+                g.doc.fill_tile_rect(0, 4, 7, 4, 3);
+                g.active_tile = 2;
+                g.revision += 1;
+                drop(g);
+                self.viewport.hovered_pixel = Some((12, 12));
+                if scene == "tile_edit" {
+                    self.tile_dialogs.editor.open_tile(1);
+                }
+                if scene == "tile_terrain" || scene == "tile_anim" {
+                    let mut g = self.shared_state.lock().unwrap();
+                    let t = g.doc.add_terrain("Water").unwrap();
+                    g.doc.tileset.as_mut().unwrap().terrains[t].tiles[15] = 2;
+                    g.doc.tileset.as_mut().unwrap().terrains[t].tiles[6] = 3;
+                    g.doc.set_tile_anim(2, vec![2, 1], 300).unwrap();
+                    g.active_terrain = Some(t);
+                    g.revision += 1;
+                    drop(g);
+                    if scene == "tile_terrain" {
+                        self.tile_dialogs.terrain.open_terrain(t);
+                    } else {
+                        self.tile_dialogs.anim.open_tile(2);
+                    }
+                }
+            }
+            "tilemap_new" => self.tilemap_modal.open(false),
             "wheel" => {
                 self.shared_state.lock().unwrap().primary_color = RgbaColor::rgb(64, 160, 220);
             }
@@ -386,6 +435,7 @@ impl PivxelApp {
             has_clipboard: g.clipboard.is_some(),
             onion: self.viewport.onion_skin,
             layer_locked: g.doc.active_layer_ref().locked,
+            tile_layer: g.doc.is_tile_layer(),
         }
     }
 
@@ -557,6 +607,7 @@ impl PivxelApp {
         let ext = match self.export_modal.mode {
             crate::ui::ExportMode::Gif => "gif",
             crate::ui::ExportMode::Cursor => "cur",
+            crate::ui::ExportMode::Tilemap => "tmj",
             _ => "png",
         };
         let stem = self
@@ -568,6 +619,7 @@ impl PivxelApp {
                 crate::ui::ExportMode::SpriteSheet => "spritesheet".into(),
                 crate::ui::ExportMode::Gif => "animation".into(),
                 crate::ui::ExportMode::Cursor => "cursor".into(),
+                crate::ui::ExportMode::Tilemap => "level".into(),
                 _ => "sprite".into(),
             });
         let dir = self
@@ -703,6 +755,8 @@ impl PivxelApp {
             }
             ToggleOnion => self.viewport.onion_skin = !self.viewport.onion_skin,
             Preferences => self.prefs_modal.open_with(&self.prefs),
+            NewTilemapLayer => self.tilemap_modal.open(false),
+            ConvertToTilemap => self.tilemap_modal.open(true),
             ToggleLayerLock => {
                 let mut g = state.lock().expect("studio state lock");
                 let name = g.doc.active_layer_ref().name.clone();
@@ -712,7 +766,7 @@ impl PivxelApp {
     }
 
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -720,6 +774,8 @@ impl PivxelApp {
                     self.new_canvas_modal.open = false;
                     self.export_modal.open = false;
                     self.prefs_modal.open = false;
+                    self.tile_dialogs.close_all();
+                    self.tilemap_modal.open = false;
                 }
             }
             return;
@@ -763,6 +819,21 @@ impl PivxelApp {
                 } else if cmd && matches!(lower, 'a' | 'd' | 'c' | 'x' | 'v') {
                     self.selection_command(lower);
                 } else if !cmd {
+                    if matches!(lower, 'x' | 'y' | 'r') {
+                        use crate::canvas::tilemap::{transform_flags, TileOp};
+                        let mut g = self.shared_state.lock().expect("studio state lock");
+                        if g.doc.is_tile_layer() {
+                            let op = match lower {
+                                'x' => TileOp::FlipH,
+                                'y' => TileOp::FlipV,
+                                _ => TileOp::RotateCw,
+                            };
+                            let square = g.doc.tileset.as_ref().is_some_and(|t| t.square());
+                            g.tile_flags = transform_flags(g.tile_flags, op, square);
+                            g.active_terrain = None;
+                            g.revision += 1;
+                        }
+                    }
                     let next_tool = match lower {
                         'b' => Some(ToolKind::Pencil),
                         'e' => Some(ToolKind::Eraser),
@@ -883,7 +954,11 @@ impl PivxelApp {
         let canvas_rect = Rect::new(LEFT_W, mid_y, (w - LEFT_W - RIGHT_W).max(16), mid_h);
         let home_rect = Rect::new(0, TOOLBAR_Y, w, h - TOOLBAR_Y);
 
-        let modal_open = self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open;
+        let modal_open = self.new_canvas_modal.open
+            || self.export_modal.open
+            || self.prefs_modal.open
+            || self.tile_dialogs.any_open()
+            || self.tilemap_modal.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -946,6 +1021,7 @@ impl PivxelApp {
         let mut home_action = None;
         let mut new_sprite = None;
         let mut saved_prefs = None;
+        let mut tilemap_msg = None;
 
         // 2. Chrome, panels / home, modals, menu, tooltip
         {
@@ -966,9 +1042,24 @@ impl PivxelApp {
                 if color_h > 0 {
                     show_color_panel(&mut ui, color_rect, &self.shared_state, &mut self.color_wheel);
                 }
+                let tiles_h = if self.shared_state.lock().expect("studio state lock").doc.is_tile_layer() {
+                    (mid_h * 9 / 20).clamp(0, 190)
+                } else {
+                    0
+                };
+                if tiles_h > 0 {
+                    crate::ui::tilemap_ui::show_tileset_panel(
+                        &mut ui,
+                        Rect::new(layers_rect.x, layers_rect.y, layers_rect.w, tiles_h),
+                        &self.shared_state,
+                        &mut self.tool_ctrl,
+                        &mut self.tileset_panel,
+                        &mut self.tile_dialogs,
+                    );
+                }
                 show_layers_panel(
                     &mut ui,
-                    layers_rect,
+                    Rect::new(layers_rect.x, layers_rect.y + tiles_h, layers_rect.w, layers_rect.h - tiles_h),
                     &self.shared_state,
                     &mut self.tool_ctrl,
                     &mut self.new_layer_name,
@@ -1035,6 +1126,10 @@ impl PivxelApp {
                 if let Some(p) = crate::ui::preferences::show_preferences_modal(&mut ui, &mut self.prefs_modal) {
                     saved_prefs = Some(p);
                 }
+                tilemap_msg = crate::ui::tilemap_ui::show_tilemap_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tilemap_modal);
+                crate::ui::tilemap_ui::show_tile_editor(&mut ui, &self.shared_state, &mut self.tile_dialogs.editor);
+                crate::ui::tilemap_ui::show_terrain_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.terrain);
+                crate::ui::tilemap_ui::show_anim_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.anim);
             } else {
                 ui.modal_blocking = false;
                 menu_action = show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx);
@@ -1043,6 +1138,9 @@ impl PivxelApp {
             ui.draw_tooltip();
         }
 
+        if let Some(m) = tilemap_msg {
+            self.set_notice(Ok(m));
+        }
         if let Some(p) = saved_prefs {
             self.prefs = p;
             if self.persist_prefs {
@@ -1168,6 +1266,11 @@ impl PivxelApp {
             next_anim.or_else(|| advance_playback(&self.shared_state, &mut self.playback))
         } else if self.focused_input.is_some() {
             Some(Duration::from_millis(250))
+        } else if self.view == View::Editor
+            && self.shared_state.lock().expect("studio state lock").doc.tileset.as_ref().is_some_and(|t| !t.anims.is_empty())
+        {
+            // Animated tiles keep ticking.
+            Some(Duration::from_millis(50))
         } else if self.has_selection() {
             Some(Duration::from_millis(150))
         } else {

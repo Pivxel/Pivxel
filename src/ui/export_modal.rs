@@ -36,6 +36,7 @@ pub fn show_export_modal(
         match modal.mode {
             ExportMode::Gif => "EXPORT GIF",
             ExportMode::Cursor => "EXPORT CURSOR",
+            ExportMode::Tilemap => "EXPORT TILEMAP",
             _ => "EXPORT PNG",
         },
     );
@@ -56,12 +57,13 @@ pub fn show_export_modal(
     let left = win.x + 8;
     let mut y = title_r.bottom() + 7;
 
-    let tab_w = (win.w - 16 - 12) / 4;
-    let tabs: [(ExportMode, &str, &str, &str, &str); 4] = [
+    let tab_w = (win.w - 16 - 16) / 5;
+    let tabs: [(ExportMode, &str, &str, &str, &str); 5] = [
         (ExportMode::SingleFrame, "Frame", "Current frame as PNG", "sprite.png", "png"),
         (ExportMode::SpriteSheet, "Sheet", "All frames as a PNG sprite sheet", "spritesheet.png", "png"),
         (ExportMode::Gif, "GIF", "Animated GIF of all frames", "animation.gif", "gif"),
         (ExportMode::Cursor, "Cursor", "Windows .cur mouse cursor", "cursor.cur", "cur"),
+        (ExportMode::Tilemap, "Map", "Tileset PNG + Tiled .tmj map (Godot, Unity, MonoGame)", "level.tmj", "tmj"),
     ];
     for (i, (mode, label, tip, default, ext)) in tabs.into_iter().enumerate() {
         if ui.button(
@@ -163,6 +165,9 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
             }
         }
         y += 13;
+    } else if modal.mode == ExportMode::Tilemap {
+        ui.buf.draw_text(left, y + 3, "Writes level.tmj + level.png (tileset)", COL_TEXT_DIM);
+        y += 18;
     } else if modal.mode == ExportMode::SingleFrame {
         let info = format!(
             "Out: {}x{} px (F{}/{})",
@@ -238,10 +243,12 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
             ExportMode::SpriteSheet => "spritesheet.png",
             ExportMode::Gif => "animation.gif",
             ExportMode::Cursor => "cursor.cur",
+            ExportMode::Tilemap => "level.tmj",
         };
         let (filter_name, ext) = match modal.mode {
             ExportMode::Gif => ("GIF Animation", "gif"),
             ExportMode::Cursor => ("Windows Cursor", "cur"),
+            ExportMode::Tilemap => ("Tiled Map", "tmj"),
             _ => ("PNG Image", "png"),
         };
         if let Some(picked) = rfd::FileDialog::new()
@@ -289,6 +296,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
                 path.set_extension(match modal.mode {
                     ExportMode::Gif => "gif",
                     ExportMode::Cursor => "cur",
+                    ExportMode::Tilemap => "tmj",
                     _ => "png",
                 });
             }
@@ -330,6 +338,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
                             Some(hot) => export_cur_file(&guard.doc, guard.doc.active_frame, modal.scale, hot, &path),
                             None => Err("Hotspot must look like x,y (e.g. 0,0)".to_string()),
                         },
+                        ExportMode::Tilemap => crate::export::export_tilemap_files(&guard.doc, guard.doc.active_frame, modal.scale, &path).map(|_| ()),
                     };
                     modal.status = Some(match res {
                         Ok(()) if gif_warning => Ok(format!("Saved (>255 colors, reduced): {}", path.display())),

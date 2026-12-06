@@ -1,4 +1,5 @@
 mod art;
+mod tiles;
 pub mod bridge;
 pub mod handlers;
 pub mod protocol;

@@ -13,6 +13,7 @@ pub mod preferences;
 pub mod renderer;
 pub mod skin;
 pub mod status_bar;
+pub mod tilemap_ui;
 pub mod timeline_panel;
 pub mod toolbar;
 
@@ -162,6 +163,8 @@ pub enum ExportMode {
     SpriteSheet,
     Gif,
     Cursor,
+    /// Tileset PNG + Tiled .tmj map.
+    Tilemap,
 }
 
 #[derive(Clone, Debug)]

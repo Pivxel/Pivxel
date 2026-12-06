@@ -14,6 +14,8 @@ pub struct CanvasCache {
     last_revision: u64,
     last_frame: usize,
     last_dims: (u32, u32),
+    /// Which frame each animated tile showed at the last composite.
+    last_anim: Vec<u32>,
     eyedropper_dragging: bool,
 }
 
@@ -34,8 +36,9 @@ impl CanvasCache {
         self.eyedropper_dragging = false;
     }
 
-    pub fn sync(&mut self, shared_state: &SharedStudioState, onion: bool) -> (u32, u32) {
+    pub fn sync(&mut self, shared_state: &SharedStudioState, onion: bool, t_ms: u64) -> (u32, u32) {
         let guard = shared_state.lock().expect("studio state lock");
+        let anim = guard.doc.tileset.as_ref().map(|t| t.anim_key(t_ms)).unwrap_or_default();
         let revision = guard.revision;
         let active_frame = guard.doc.active_frame;
         let width = guard.doc.width;
@@ -48,11 +51,10 @@ impl CanvasCache {
             || (width, height) != self.last_dims
             || self.pixels.len() != expected_len
             || onion != self.last_onion
+            || anim != self.last_anim
         {
-            self.pixels = guard
-                .doc
-                .composite_frame(active_frame)
-                .unwrap_or_default();
+            self.pixels = guard.doc.composite_frame_at(active_frame, t_ms).unwrap_or_default();
+            self.last_anim = anim;
             self.reference = guard
                 .reference
                 .as_ref()
@@ -249,7 +251,7 @@ pub fn show_canvas_view(
         }
     }
 
-    cache.sync(shared_state, viewport.onion_skin);
+    cache.sync(shared_state, viewport.onion_skin, ui.start_time.elapsed().as_millis() as u64);
     let selection = shared_state.lock().expect("studio state lock").selection;
 
     // Render workspace background
@@ -374,6 +376,56 @@ pub fn show_canvas_view(
             ui.buf.put_pixel(x1, y, ant(y - y0));
             ui.buf.put_pixel(x0, y, ant(y1 - y));
         }
+    }
+
+    // Tilemap layer: tile grid, a ghost of the brush tile, and a cell reticle.
+    let tile_info = {
+        let g = shared_state.lock().expect("studio state lock");
+        match (&g.doc.tileset, g.doc.is_tile_layer()) {
+            (Some(ts), true) => {
+                // Terrain brush previews its centre tile.
+                let id = match g.brush_terrain() {
+                    Some(t) => ts.terrains[t].pick(15).unwrap_or(0),
+                    None => g.active_tile,
+                };
+                let flags = if g.brush_terrain().is_some() { 0 } else { g.tile_flags };
+                Some((ts.tile_w as i32, ts.tile_h as i32, ts.tile(id).map(|t| t.to_vec()), flags))
+            }
+            _ => None,
+        }
+    };
+    if let Some((tw, th, brush, flags)) = tile_info {
+        let sx = |x: i32| (canvas_x + x as f32 * zoom).floor() as i32;
+        let sy = |y: i32| (canvas_y + y as f32 * zoom).floor() as i32;
+        if (tw as f32 * zoom) >= 6.0 && !vis.is_empty() {
+            let col = RgbaColor::new(240, 200, 90, 110);
+            for gx in (0..=doc_w as i32).step_by(tw as usize) {
+                ui.buf.fill_rect(Rect::new(sx(gx), canvas_rect.y, 1, canvas_rect.h), col);
+            }
+            for gy in (0..=doc_h as i32).step_by(th as usize) {
+                ui.buf.fill_rect(Rect::new(canvas_rect.x, sy(gy), canvas_rect.w, 1), col);
+            }
+        }
+        if let Some((hx, hy)) = viewport.hovered_pixel {
+            let (c0, r0) = (hx.div_euclid(tw) * tw, hy.div_euclid(th) * th);
+            if let Some(px) = brush.filter(|_| matches!(active_tool, ToolKind::Pencil | ToolKind::Line | ToolKind::Rect | ToolKind::BucketFill)) {
+                for ty in 0..th {
+                    for tx in 0..tw {
+                        let (x, y) = (c0 + tx, r0 + ty);
+                        let (ux, uy) = crate::canvas::tilemap::src_pixel(flags, tx as u32, ty as u32, tw as u32, th as u32);
+                        let p = px[(uy as i32 * tw + ux as i32) as usize];
+                        if p.a > 0 && x < doc_w as i32 && y < doc_h as i32 {
+                            let r = Rect::new(sx(x), sy(y), sx(x + 1) - sx(x), sy(y + 1) - sy(y));
+                            ui.buf.fill_rect(r, RgbaColor { a: (p.a as u32 * 3 / 4) as u8, ..p });
+                        }
+                    }
+                }
+            }
+            let cell = Rect::new(sx(c0), sy(r0), sx(c0 + tw) - sx(c0), sy(r0 + th) - sy(r0));
+            ui.buf.stroke_rect(cell, COL_ACCENT_GOLD);
+        }
+        ui.buf.set_clip(prev_clip);
+        return output;
     }
 
     // Pixel hover reticle
@@ -768,7 +820,6 @@ mod tests {
         assert_eq!(h.viewport.hovered_pixel, Some((1, 1)));
 
         let (cx, cy, zoom) = h.canvas_origin_and_zoom();
-        // Reticle border at top-left of cell (1, 1) should be COL_ACCENT_GOLD
         let rx = (cx + 1.0 * zoom).floor() as i32;
         let ry = (cy + 1.0 * zoom).floor() as i32;
         assert_eq!(h.fb_pixel(rx, ry), COL_ACCENT_GOLD);

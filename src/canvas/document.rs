@@ -61,6 +61,9 @@ pub struct CanvasDocument {
     /// Grayscale and Indexed sprites constrain every color that gets drawn.
     #[serde(default)]
     pub color_mode: ColorMode,
+    /// Tiles shared by every tilemap layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tileset: Option<super::tilemap::Tileset>,
 }
 
 impl Default for CanvasDocument {
@@ -81,6 +84,7 @@ impl Default for CanvasDocument {
             palette: Palette::default(),
             fps: DEFAULT_FPS,
             color_mode: ColorMode::Rgba,
+            tileset: None,
         }
     }
 }
@@ -111,6 +115,7 @@ impl CanvasDocument {
             palette: Palette::default(),
             fps: DEFAULT_FPS,
             color_mode: ColorMode::Rgba,
+            tileset: None,
         })
     }
 
@@ -130,6 +135,7 @@ impl CanvasDocument {
         }
         self.width = new_width;
         self.height = new_height;
+        self.fit_tile_grids();
         Ok(())
     }
 
@@ -195,10 +201,17 @@ impl CanvasDocument {
             }
         }
         self.frames = frames;
+        if let Some(mut ts) = self.tileset.take() {
+            for p in ts.tiles.iter_mut().flatten() {
+                *p = self.constrain(*p);
+            }
+            self.tileset = Some(ts);
+            self.render_tilemaps();
+        }
     }
 
     pub fn set_pixel(&mut self, x: i32, y: i32, color: RgbaColor) -> bool {
-        if !self.in_bounds(x, y) {
+        if !self.in_bounds(x, y) || self.is_tile_layer() {
             return false;
         }
         let color = self.constrain(color);
@@ -208,6 +221,9 @@ impl CanvasDocument {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: RgbaColor) -> u32 {
+        if self.is_tile_layer() {
+            return 0;
+        }
         let color = self.constrain(color);
         let x0 = (x as i64).max(0);
         let y0 = (y as i64).max(0);
@@ -241,6 +257,9 @@ impl CanvasDocument {
             ));
         }
 
+        if self.is_tile_layer() {
+            return Err("Tilemap layers are painted with tiles, not pixels".into());
+        }
         let color = self.constrain(color);
         let width = self.width;
         let height = self.height;
@@ -425,6 +444,7 @@ impl CanvasDocument {
                 visible: l.visible,
                 opacity: l.opacity,
                 locked: l.locked,
+                tiles: l.tiles.as_ref().map(|g| super::tilemap::TileGrid::new(g.cols, g.rows)),
                 pixels: vec![
                     RgbaColor::TRANSPARENT;
                     (self.width as usize).saturating_mul(self.height as usize)

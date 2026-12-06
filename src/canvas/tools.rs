@@ -80,6 +80,23 @@ pub fn sample_eyedropper(state: &mut StudioState, x: i32, y: i32) -> Option<Rgba
     Some(sampled)
 }
 
+/// Tilemap layers: pick up the tile under the cursor as the brush.
+pub fn pick_tile(state: &mut StudioState, x: i32, y: i32) {
+    use super::tilemap::{tile_id, FLAGS};
+    if let Some((_, _, cell)) = state.doc.tile_at(x, y) {
+        let id = tile_id(cell);
+        if id > 0 {
+            let terrain = state.doc.tileset.as_ref().and_then(|t| t.terrain_of(cell));
+            if (id, cell & FLAGS, terrain) != (state.active_tile, state.tile_flags, state.active_terrain) {
+                state.active_tile = id;
+                state.tile_flags = cell & FLAGS;
+                state.active_terrain = terrain;
+                state.revision += 1;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ToolController {
     pub stroke_snapshot: Option<CanvasDocument>,
@@ -133,6 +150,9 @@ impl ToolController {
     ) -> bool {
         if tool.edits_pixels() && state.doc.active_layer_ref().locked {
             return false;
+        }
+        if state.doc.is_tile_layer() && tool != ToolKind::Select {
+            return self.tile_begin(state, tool, x, y);
         }
         match tool {
             ToolKind::Eyedropper => {
@@ -227,7 +247,11 @@ impl ToolController {
         y: i32,
     ) -> bool {
         if tool == ToolKind::Eyedropper {
-            sample_eyedropper(state, x, y);
+            if state.doc.is_tile_layer() {
+                pick_tile(state, x, y);
+            } else {
+                sample_eyedropper(state, x, y);
+            }
             return false;
         }
         if tool == ToolKind::Select {
@@ -241,6 +265,9 @@ impl ToolController {
                 }
             }
             return false;
+        }
+        if state.doc.is_tile_layer() {
+            return self.tile_continue(state, tool, x, y);
         }
         if tool == ToolKind::BucketFill || self.stroke_snapshot.is_none() {
             return false;
@@ -399,6 +426,113 @@ impl ToolController {
             }
         }
         false
+    }
+
+    // ---------- tilemap layers ----------
+
+    fn tile_begin(&mut self, state: &mut StudioState, tool: ToolKind, x: i32, y: i32) -> bool {
+        match tool {
+            ToolKind::Eyedropper => {
+                pick_tile(state, x, y);
+                false
+            }
+            ToolKind::BucketFill => {
+                let Some((c, r, _)) = state.doc.tile_at(x, y) else { return false };
+                let snapshot = state.doc.clone();
+                let changed = match state.brush_terrain() {
+                    Some(t) => {
+                        let cells = state.doc.fill_region(c, r);
+                        cells.into_iter().fold(0, |n, (x, y)| n + state.doc.paint_terrain(x, y, Some(t)) as u32)
+                    }
+                    None => {
+                        let id = state.tile_brush();
+                        state.doc.fill_tiles(c, r, id)
+                    }
+                };
+                if changed > 0 {
+                    state.history.push(snapshot);
+                    state.revision += 1;
+                    return true;
+                }
+                false
+            }
+            ToolKind::Pencil | ToolKind::Eraser | ToolKind::Line | ToolKind::Rect => {
+                self.stroke_snapshot = Some(state.doc.clone());
+                self.stroke_revision = state.revision;
+                self.stroke_modified = false;
+                self.start = Some((x, y));
+                self.last_point = Some((x, y));
+                self.tile_paint(state, tool, x, y)
+            }
+            _ => false,
+        }
+    }
+
+    fn tile_continue(&mut self, state: &mut StudioState, tool: ToolKind, x: i32, y: i32) -> bool {
+        if self.stroke_snapshot.is_none() {
+            return false;
+        }
+        if state.revision != self.stroke_revision {
+            self.abort_stroke();
+            return false;
+        }
+        if Some((x, y)) == self.last_point {
+            return false;
+        }
+        let changed = self.tile_paint(state, tool, x, y);
+        self.last_point = Some((x, y));
+        changed
+    }
+
+    /// Pencil/Eraser stamp tiles along the drag; Line and Rect redraw from
+    /// the layer as it was when the drag started.
+    fn tile_paint(&mut self, state: &mut StudioState, tool: ToolKind, x: i32, y: i32) -> bool {
+        let (tw, th) = match state.doc.tileset.as_ref() {
+            Some(ts) => (ts.tile_w as i32, ts.tile_h as i32),
+            None => return false,
+        };
+        let cell = |(px, py): (i32, i32)| (px.div_euclid(tw), py.div_euclid(th));
+        let id = if tool == ToolKind::Eraser { 0 } else { state.tile_brush() };
+        let terrain = state.brush_terrain();
+        // Eraser always goes through paint_terrain so terrain edges heal around the hole.
+        let put = |doc: &mut CanvasDocument, c: i32, r: i32| -> bool {
+            match (tool, terrain) {
+                (ToolKind::Eraser, _) => doc.paint_terrain(c, r, None),
+                (_, Some(t)) => doc.paint_terrain(c, r, Some(t)),
+                _ => doc.set_tile(c, r, id),
+            }
+        };
+        let mut changed = false;
+        if matches!(tool, ToolKind::Line | ToolKind::Rect) {
+            let (Some(snap), Some(start)) = (self.stroke_snapshot.as_ref(), self.start) else { return false };
+            let (f, l) = (state.doc.active_frame, state.doc.active_layer);
+            state.doc.frames[f].layers[l] = snap.frames[f].layers[l].clone();
+            let (a, b) = (cell(start), cell((x, y)));
+            if tool == ToolKind::Rect {
+                for r in a.1.min(b.1)..=a.1.max(b.1) {
+                    for c in a.0.min(b.0)..=a.0.max(b.0) {
+                        put(&mut state.doc, c, r);
+                    }
+                }
+            } else {
+                for (c, r) in bresenham_line(a.0, a.1, b.0, b.1) {
+                    put(&mut state.doc, c, r);
+                }
+            }
+            self.stroke_modified = state.doc.frames[f].layers[l] != snap.frames[f].layers[l];
+            changed = true;
+        } else {
+            let (a, b) = (cell(self.last_point.unwrap_or((x, y))), cell((x, y)));
+            for (c, r) in bresenham_line(a.0, a.1, b.0, b.1) {
+                changed |= put(&mut state.doc, c, r);
+            }
+            self.stroke_modified |= changed;
+        }
+        if changed {
+            state.revision += 1;
+            self.stroke_revision = state.revision;
+        }
+        changed
     }
 
     /// Move the selection's pixels (or the whole layer) by one step as a single

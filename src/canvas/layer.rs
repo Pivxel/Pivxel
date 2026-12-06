@@ -13,6 +13,10 @@ pub struct Layer {
     /// Locked layers ignore the drawing tools.
     #[serde(default)]
     pub locked: bool,
+    /// Set on tilemap layers: which tile sits in each cell. `pixels` is
+    /// then rendered from these cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<super::tilemap::TileGrid>,
 }
 
 fn full_opacity() -> u8 {
@@ -36,6 +40,7 @@ impl Layer {
             pixels: vec![fill; len],
             opacity: 255,
             locked: false,
+            tiles: None,
         }
     }
 
