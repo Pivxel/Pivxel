@@ -2,7 +2,8 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use super::layer::{blend_over, with_opacity, Frame, Layer};
+use super::blend::blend_pixel;
+use super::layer::{with_opacity, Frame, Layer};
 use super::palette::{Palette, RgbaColor};
 
 pub const MIN_CANVAS_SIZE: u32 = 1;
@@ -448,6 +449,17 @@ impl CanvasDocument {
         Ok(())
     }
 
+    /// Set a layer's blend mode on every frame.
+    pub fn set_layer_blend(&mut self, idx: usize, mode: super::blend::BlendMode) -> Result<(), String> {
+        if idx >= self.frames[0].layers.len() {
+            return Err(format!("Layer index {} out of range", idx));
+        }
+        for frame in &mut self.frames {
+            frame.layers[idx].blend = mode;
+        }
+        Ok(())
+    }
+
     /// Move the active layer up (+1) or down (-1) in the stack across all frames.
     pub fn move_layer(&mut self, delta: isize) -> Result<(), String> {
         let idx = self.active_layer;
@@ -508,7 +520,7 @@ impl CanvasDocument {
             for (dst, &src) in below.pixels.iter_mut().zip(top.pixels.iter()) {
                 let b = if show_below { with_opacity(*dst, below.opacity) } else { RgbaColor::TRANSPARENT };
                 let t = if show_top { with_opacity(src, top.opacity) } else { RgbaColor::TRANSPARENT };
-                *dst = self.constrain(blend_over(b, t));
+                *dst = self.constrain(blend_pixel(b, t, top.blend));
             }
             below.opacity = 255;
             below.visible = !both_hidden;
@@ -527,6 +539,7 @@ impl CanvasDocument {
                 visible: l.visible,
                 opacity: l.opacity,
                 locked: l.locked,
+                blend: l.blend,
                 tiles: l.tiles.as_ref().map(|g| super::tilemap::TileGrid::new(g.cols, g.rows)),
                 pixels: vec![
                     RgbaColor::TRANSPARENT;
@@ -594,7 +607,7 @@ impl CanvasDocument {
         let mut out = RgbaColor::TRANSPARENT;
         for layer in &self.frames[frame_idx].layers {
             if layer.visible {
-                out = blend_over(out, with_opacity(layer.pixels[idx], layer.opacity));
+                out = blend_pixel(out, with_opacity(layer.pixels[idx], layer.opacity), layer.blend);
             }
         }
         Some(out)
@@ -615,7 +628,7 @@ impl CanvasDocument {
                 continue;
             }
             for (dst, &src) in out.iter_mut().zip(layer.pixels.iter()) {
-                *dst = blend_over(*dst, with_opacity(src, layer.opacity));
+                *dst = blend_pixel(*dst, with_opacity(src, layer.opacity), layer.blend);
             }
         }
         Ok(out)

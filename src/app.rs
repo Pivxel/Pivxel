@@ -458,6 +458,8 @@ impl PivxelApp {
                 (Some((tw, th)), Some(s)) => s.x as u32 % tw != 0 || s.y as u32 % th != 0,
                 _ => false,
             },
+            tiled: g.tiled,
+            tiled_dim: g.tiled_dim,
         }
     }
 
@@ -911,6 +913,19 @@ impl PivxelApp {
                         self.set_notice(Err(e));
                     }
                 }
+            }
+            TiledOff | TiledBoth | TiledX | TiledY => {
+                let mut g = state.lock().expect("studio state lock");
+                g.tiled = match action {
+                    TiledBoth => crate::canvas::TiledMode::Both,
+                    TiledX => crate::canvas::TiledMode::X,
+                    TiledY => crate::canvas::TiledMode::Y,
+                    _ => crate::canvas::TiledMode::Off,
+                };
+            }
+            ToggleTiledDim => {
+                let mut g = state.lock().expect("studio state lock");
+                g.tiled_dim = !g.tiled_dim;
             }
         }
     }

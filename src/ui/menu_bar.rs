@@ -64,6 +64,11 @@ pub enum MenuAction {
     ReplaceColor,
     ReverseFrames,
     ImportSpriteSheet,
+    TiledOff,
+    TiledBoth,
+    TiledX,
+    TiledY,
+    ToggleTiledDim,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -92,6 +97,8 @@ pub struct MenuContext {
     pub can_merge_down: bool,
     /// The sprite has tilemap layers and the selection doesn't start on their grid.
     pub crop_off_tile_grid: bool,
+    pub tiled: crate::canvas::TiledMode,
+    pub tiled_dim: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,6 +134,7 @@ fn check(label: &'static str, shortcut: &'static str, action: MenuAction, enable
 }
 
 fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
+    use crate::canvas::TiledMode;
     use MenuAction::*;
     let e = c.editor;
     vec![
@@ -245,6 +253,12 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 item("Fit to Window", "", FitView, e),
                 Entry::Sep,
                 item("Toggle UI Scale", "", ToggleUiScale, true),
+                Entry::Sep,
+                check("Tiled Mode: Off", "", TiledOff, e, c.tiled == TiledMode::Off),
+                check("Tiled Mode: Both", "", TiledBoth, e, c.tiled == TiledMode::Both),
+                check("Tiled Mode: X Only", "", TiledX, e, c.tiled == TiledMode::X),
+                check("Tiled Mode: Y Only", "", TiledY, e, c.tiled == TiledMode::Y),
+                check("Dim Tiled Copies", "", ToggleTiledDim, e && c.tiled != TiledMode::Off, c.tiled_dim),
             ],
         ),
     ]

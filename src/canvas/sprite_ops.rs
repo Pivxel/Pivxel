@@ -2,7 +2,8 @@
 //! Each `apply_*` on StudioState is one undo step.
 
 use super::document::CanvasDocument;
-use super::layer::{blend_over, with_opacity, Layer};
+use super::blend::blend_pixel;
+use super::layer::{with_opacity, Layer};
 use super::palette::RgbaColor;
 use super::selection::Selection;
 use super::tilemap::TileGrid;
@@ -28,7 +29,7 @@ impl CanvasDocument {
             let mut out = vec![RgbaColor::TRANSPARENT; len];
             for layer in frame.layers.iter().filter(|l| l.visible) {
                 for (dst, &src) in out.iter_mut().zip(layer.pixels.iter()) {
-                    *dst = blend_over(*dst, with_opacity(src, layer.opacity));
+                    *dst = blend_pixel(*dst, with_opacity(src, layer.opacity), layer.blend);
                 }
             }
             for p in out.iter_mut() {
@@ -278,6 +279,12 @@ mod tests {
         d.manage_layer("create", "A").unwrap();
         d.set_pixel(0, 0, RED);
         d.set_layer_opacity(1, 100).unwrap();
+        d.manage_layer("create", "Mul").unwrap();
+        d.set_pixel(0, 0, RED);
+        d.set_pixel(1, 0, RED);
+        for fr in &mut d.frames {
+            fr.layers[2].blend = super::super::blend::BlendMode::Multiply;
+        }
         d.manage_layer("create", "Hidden").unwrap();
         d.set_pixel(1, 1, RED);
         d.manage_layer("hide", "Hidden").unwrap();

@@ -3,14 +3,15 @@
 //!
 //! Format: https://github.com/aseprite/aseprite/blob/main/docs/ase-file-specs.md
 //! Supported: RGBA, grayscale and indexed sprites; raw, compressed and linked
-//! cels; layer visibility and opacity; cel opacity; tags; new and old palettes.
+//! cels; layer visibility, opacity and blend mode; cel opacity; tags; new and
+//! old palettes.
 //! Not carried over (Pivxel has no equivalent): group nesting (child layers
-//! are kept, flattened), blend modes other than normal, tilemap layers,
-//! slices and user data.
+//! are kept, flattened), the Hue/Saturation/Color/Luminosity/Divide blend
+//! modes (imported as normal), tilemap layers, slices and user data.
 
 use std::path::Path;
 
-use crate::canvas::{AnimationTag, CanvasDocument, Frame, Layer, Palette, RgbaColor, TagDirection};
+use crate::canvas::{AnimationTag, BlendMode, CanvasDocument, Frame, Layer, Palette, RgbaColor, TagDirection};
 
 const HEADER_MAGIC: u16 = 0xA5E0;
 const FRAME_MAGIC: u16 = 0xF1FA;
@@ -97,9 +98,22 @@ struct AseLayer {
     name: String,
     visible: bool,
     opacity: u8,
+    blend: BlendMode,
     /// Index in the Pivxel layer list; None for groups and tilemaps.
     target: Option<usize>,
     background: bool,
+}
+
+/// Names of the Aseprite blend modes Pivxel has no equivalent for.
+fn ase_blend_name(id: u16) -> String {
+    match id {
+        12 => "Hue".into(),
+        13 => "Saturation".into(),
+        14 => "Color".into(),
+        15 => "Luminosity".into(),
+        18 => "Divide".into(),
+        other => format!("#{}", other),
+    }
 }
 
 /// A decoded cel: pixels placed at (x, y), kept so linked cels can reuse them.
@@ -191,14 +205,16 @@ pub fn parse_aseprite(bytes: &[u8]) -> Result<(CanvasDocument, ImportNotes), Str
                     if layer_type == 2 {
                         notes.skipped.push(format!("tilemap layer '{}'", name));
                     }
-                    if pixel_layer && blend != 0 {
-                        notes.skipped.push(format!("blend mode of layer '{}' (imported as normal)", name));
+                    let blend_mode = BlendMode::from_aseprite(blend);
+                    if pixel_layer && blend_mode.is_none() {
+                        notes.skipped.push(format!("blend mode {} of layer '{}' (no Pivxel equivalent; imported as normal)", ase_blend_name(blend), name));
                     }
                     let target = pixel_layer.then(|| layers.iter().filter(|l| l.target.is_some()).count());
                     layers.push(AseLayer {
                         name,
                         visible: flags & 1 != 0,
                         opacity: if layer_opacity_valid { opacity } else { 255 },
+                        blend: blend_mode.unwrap_or_default(),
                         target,
                         background: flags & 8 != 0,
                     });
@@ -338,6 +354,7 @@ pub fn parse_aseprite(bytes: &[u8]) -> Result<(CanvasDocument, ImportNotes), Str
                 let mut layer = Layer::new(l.name.clone(), width, height, RgbaColor::TRANSPARENT);
                 layer.visible = l.visible;
                 layer.opacity = l.opacity;
+                layer.blend = l.blend;
                 layer
             })
             .collect();
@@ -602,6 +619,22 @@ mod tests {
                 ("idle 2", 2, 2, TagDirection::Reverse),
             ]
         );
+    }
+
+    #[test]
+    fn imports_blend_modes() {
+        let with_blend = |name: &str, blend: u16| {
+            let mut c = layer_chunk(name, 0, true, 255);
+            c[16..18].copy_from_slice(&blend.to_le_bytes());
+            c
+        };
+        let mut w = AseWriter { frames: Vec::new() };
+        w.frame(100, vec![with_blend("Base", 0), with_blend("Shadow", 1), with_blend("Glow", 16), with_blend("Tint", 12)]);
+        let (doc, notes) = parse_aseprite(&w.finish(2, 2)).unwrap();
+        let modes: Vec<BlendMode> = doc.frames[0].layers.iter().map(|l| l.blend).collect();
+        assert_eq!(modes, vec![BlendMode::Normal, BlendMode::Multiply, BlendMode::Addition, BlendMode::Normal]);
+        assert!(notes.skipped.iter().any(|s| s.contains("Hue") && s.contains("Tint")));
+        assert!(!notes.skipped.iter().any(|s| s.contains("Shadow")));
     }
 
     #[test]

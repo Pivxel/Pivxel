@@ -13,6 +13,8 @@ pub mod tags;
 pub mod tilemap;
 pub mod tools;
 pub mod transform;
+pub mod blend;
+pub mod tiled;
 
 pub use reference::ReferenceImage;
 pub use selection::{Clip, SelectOp, Selection};
@@ -29,6 +31,8 @@ pub use layer::{blend_over, Frame, Layer};
 pub use palette::{parse_hex_color, Palette, PaletteFormat, RgbaColor};
 pub use tools::{bresenham_line, brush_bounds, brush_offsets, sample_eyedropper, ToolController, ToolKind};
 pub use transform::Transform;
+pub use blend::BlendMode;
+pub use tiled::TiledMode;
 
 pub type SharedStudioState = Arc<Mutex<StudioState>>;
 pub type RepaintCallback = Arc<dyn Fn() + Send + Sync>;
@@ -72,6 +76,10 @@ pub struct StudioState {
     /// Gradient tool: how the two colors mix (dither by default) and its shape.
     pub gradient_mode: gradient::GradientMode,
     pub gradient_shape: gradient::GradientShape,
+    /// Tiled mode: the canvas is shown repeated and strokes wrap around the edges (not saved).
+    pub tiled: TiledMode,
+    /// Dim the repeated copies in tiled mode so the real canvas stands out.
+    pub tiled_dim: bool,
 }
 
 impl Default for StudioState {
@@ -102,6 +110,8 @@ impl Default for StudioState {
             wand_contiguous: true,
             gradient_mode: gradient::GradientMode::Dither,
             gradient_shape: gradient::GradientShape::Linear,
+            tiled: TiledMode::Off,
+            tiled_dim: true,
         }
     }
 }

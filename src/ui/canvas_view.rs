@@ -16,6 +16,9 @@ pub struct CanvasCache {
     /// Which frame each animated tile showed at the last composite.
     last_anim: Vec<u32>,
     eyedropper_dragging: bool,
+    /// Tiled mode: offset (in canvas pixels) of the copy the current drag
+    /// started on, so the drag maps onto the real canvas.
+    stroke_offset: (i32, i32),
 }
 
 impl CanvasCache {
@@ -103,6 +106,7 @@ fn screen_to_pixel_unclamped(
     (px, py)
 }
 
+#[cfg(test)]
 fn screen_to_pixel(
     mx: f32,
     my: f32,
@@ -200,11 +204,27 @@ pub fn show_canvas_view(
     let mx = ui.input.mouse_x as f32;
     let my = ui.input.mouse_y as f32;
 
-    viewport.hovered_pixel = if hovered {
-        screen_to_pixel(mx, my, canvas_x, canvas_y, zoom, doc_w, doc_h)
-    } else {
-        None
+    // Tiled mode: copies of the canvas around it; (ext_x0..ext_x1, ext_y0..ext_y1)
+    // is the area they cover, in canvas pixels.
+    let (tiled, tiled_dim) = {
+        let g = shared_state.lock().expect("studio state lock");
+        (g.tiled, g.tiled_dim)
     };
+    let (ncx, ncy) = tiled.copies();
+    let (dw, dh) = (doc_w as i32, doc_h as i32);
+    let (ext_x0, ext_y0, ext_x1, ext_y1) = (-ncx * dw, -ncy * dh, (1 + ncx) * dw, (1 + ncy) * dh);
+    let tiled_rect = Rect::new(
+        (canvas_x + ext_x0 as f32 * zoom).floor() as i32,
+        (canvas_y + ext_y0 as f32 * zoom).floor() as i32,
+        ((ext_x1 - ext_x0) as f32 * zoom).ceil() as i32,
+        ((ext_y1 - ext_y0) as f32 * zoom).ceil() as i32,
+    );
+    let in_extent = |(px, py): (i32, i32)| px >= ext_x0 && py >= ext_y0 && px < ext_x1 && py < ext_y1;
+
+    // Hovered canvas pixel as on screen (may lie on a tiled copy).
+    let hover_raw = Some(screen_to_pixel_unclamped(mx, my, canvas_x, canvas_y, zoom))
+        .filter(|p| hovered && in_extent(*p));
+    viewport.hovered_pixel = hover_raw.map(|(x, y)| tiled.wrap(x, y, dw, dh));
 
     if !ui.input.left_down
         || space_down
@@ -223,13 +243,14 @@ pub fn show_canvas_view(
 
     if !space_down && !ui.modal_blocking {
         if ui.input.left_pressed && hovered {
-            if let Some((px, py)) = screen_to_pixel(mx, my, canvas_x, canvas_y, zoom, doc_w, doc_h)
-            {
+            if let Some((px, py)) = hover_raw {
                 if active_tool == ToolKind::Eyedropper && ui.input.left_down {
                     cache.eyedropper_dragging = true;
                 }
+                cache.stroke_offset = (px.div_euclid(dw) * dw, py.div_euclid(dh) * dh);
+                let (ox, oy) = cache.stroke_offset;
                 let mut guard = shared_state.lock().expect("studio state lock");
-                tool_ctrl.begin_stroke(&mut guard, active_tool, px, py);
+                tool_ctrl.begin_stroke(&mut guard, active_tool, px - ox, py - oy);
             }
         } else if ui.input.left_down
             && (tool_ctrl.is_stroke_active()
@@ -237,8 +258,9 @@ pub fn show_canvas_view(
         {
             if hovered {
                 let (px, py) = screen_to_pixel_unclamped(mx, my, canvas_x, canvas_y, zoom);
+                let (ox, oy) = cache.stroke_offset;
                 let mut guard = shared_state.lock().expect("studio state lock");
-                tool_ctrl.continue_stroke(&mut guard, active_tool, px, py);
+                tool_ctrl.continue_stroke(&mut guard, active_tool, px - ox, py - oy);
             }
         }
 
@@ -265,16 +287,16 @@ pub fn show_canvas_view(
 
     // Subtle drop shadow behind canvas
     let shadow_rect = Rect::new(
-        canvas_rect.x + 2,
-        canvas_rect.y + 2,
-        canvas_rect.w,
-        canvas_rect.h,
+        tiled_rect.x + 2,
+        tiled_rect.y + 2,
+        tiled_rect.w,
+        tiled_rect.h,
     );
     ui.buf
         .fill_rect(shadow_rect, RgbaColor::new(14, 12, 20, 255));
 
-    // Checkerboard + nearest-neighbor integer pixel blit
-    let vis = canvas_rect.intersect(avail_rect);
+    // Checkerboard + nearest-neighbor integer pixel blit (plus tiled copies)
+    let vis = tiled_rect.intersect(avail_rect);
     let expected_len = (doc_w as usize).saturating_mul(doc_h as usize);
     if !vis.is_empty() && cache.pixels.len() == expected_len {
         let light = viewport.look.checker_light;
@@ -284,25 +306,30 @@ pub fn show_canvas_view(
         } else {
             4
         };
+        // Copies are shaded a little so the real canvas stands out.
+        let copy_shade = RgbaColor::new(14, 12, 20, 96);
 
         for sy in vis.y..vis.bottom() {
-            let cy = ((sy as f32 - canvas_y) / zoom).floor() as i32;
-            if cy < 0 || cy >= doc_h as i32 {
+            let ry = ((sy as f32 - canvas_y) / zoom).floor() as i32;
+            if ry < ext_y0 || ry >= ext_y1 {
                 continue;
             }
+            let cy = ry.rem_euclid(dh);
             let row_offset = (cy as u32 * doc_w) as usize;
-            let chk_y = (sy - canvas_rect.y) / checker_cell;
+            let chk_y = (sy - canvas_rect.y).div_euclid(checker_cell);
 
             for sx in vis.x..vis.right() {
-                let cx = ((sx as f32 - canvas_x) / zoom).floor() as i32;
-                if cx < 0 || cx >= doc_w as i32 {
+                let rx = ((sx as f32 - canvas_x) / zoom).floor() as i32;
+                if rx < ext_x0 || rx >= ext_x1 {
                     continue;
                 }
+                let cx = rx.rem_euclid(dw);
+                let is_copy = tiled_dim && (rx != cx || ry != cy);
                 let src = cache.pixels[row_offset + cx as usize];
                 if src.a == 255 {
                     ui.buf.put_pixel(sx, sy, src);
                 } else {
-                    let chk_x = (sx - canvas_rect.x) / checker_cell;
+                    let chk_x = (sx - canvas_rect.x).div_euclid(checker_cell);
                     let bg = if (chk_x + chk_y) % 2 == 0 { light } else { dark };
                     ui.buf.put_pixel(sx, sy, bg);
                     if let Some(r) = cache.reference.get(row_offset + cx as usize) {
@@ -319,6 +346,9 @@ pub fn show_canvas_view(
                         ui.buf.put_pixel(sx, sy, src);
                     }
                 }
+                if is_copy {
+                    ui.buf.put_pixel(sx, sy, copy_shade);
+                }
             }
         }
     }
@@ -328,16 +358,16 @@ pub fn show_canvas_view(
         let grid_col = viewport.look.grid;
         let x_start = ((vis.x as f32 - canvas_x) / zoom)
             .floor()
-            .clamp(0.0, doc_w as f32) as u32;
+            .clamp(ext_x0 as f32, ext_x1 as f32) as i32;
         let x_end = ((vis.right() as f32 - canvas_x) / zoom)
             .ceil()
-            .clamp(0.0, doc_w as f32) as u32;
+            .clamp(ext_x0 as f32, ext_x1 as f32) as i32;
         let y_start = ((vis.y as f32 - canvas_y) / zoom)
             .floor()
-            .clamp(0.0, doc_h as f32) as u32;
+            .clamp(ext_y0 as f32, ext_y1 as f32) as i32;
         let y_end = ((vis.bottom() as f32 - canvas_y) / zoom)
             .ceil()
-            .clamp(0.0, doc_h as f32) as u32;
+            .clamp(ext_y0 as f32, ext_y1 as f32) as i32;
 
         for gx in x_start..=x_end {
             let sx = (canvas_x + gx as f32 * zoom).floor() as i32;
@@ -380,13 +410,14 @@ pub fn show_canvas_view(
         ui.buf.set_clip(prev);
     }
 
-    // Crisp outer frame around canvas
+    // Crisp outer frame around canvas (around all copies in tiled mode, so
+    // nothing is drawn over the seams)
     ui.buf.stroke_rect(
         Rect::new(
-            canvas_rect.x - 1,
-            canvas_rect.y - 1,
-            canvas_rect.w + 2,
-            canvas_rect.h + 2,
+            tiled_rect.x - 1,
+            tiled_rect.y - 1,
+            tiled_rect.w + 2,
+            tiled_rect.h + 2,
         ),
         th.outline,
     );
@@ -560,7 +591,7 @@ pub fn show_canvas_view(
     }
 
     // Pixel / brush hover reticle
-    if let Some((hx, hy)) = viewport.hovered_pixel {
+    if let Some((hx, hy)) = hover_raw {
         let is_brush = matches!(active_tool, ToolKind::Pencil | ToolKind::Eraser | ToolKind::Shade);
         if is_brush && brush_circle && brush_size >= 3 {
             let offsets = brush_offsets(brush_size, true);
