@@ -10,7 +10,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CustomCursor, Icon, Window, WindowId};
 use crate::ui::cursors::{cursor_rgba, CursorKind};
 
-use crate::canvas::icon::load_embedded_icon_rgba;
+use crate::canvas::icon::window_icon_rgba;
 use crate::canvas::{CanvasDocument, RgbaColor, SharedStudioState, ToolController, ToolKind};
 use crate::project::{self, RecentFiles};
 use crate::ui::color_wheel::{color_panel_height, show_color_panel, ColorWheelState};
@@ -1551,7 +1551,7 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
             return;
         }
 
-        let icon = load_embedded_icon_rgba()
+        let icon = window_icon_rgba()
             .ok()
             .and_then(|(w, h, rgba)| Icon::from_rgba(rgba, w, h).ok());
 
