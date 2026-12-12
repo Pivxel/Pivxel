@@ -11,6 +11,12 @@
 <sub>The frog was drawn and animated by Claude through Pivxel's MCP tools: 32×40, 12 colors, six frames of squash-and-stretch, exported straight from Pivxel as a GIF.</sub>
 
 <p align="center">
+  <img src="ExampleAssets/pix_dance.gif" alt="Pix, a yellow block character with red sneakers, doing a step-and-slide dance loop" width="256">
+</p>
+
+<sub>Pix, made with the 0.3.0 tools: 32×24, two layers (character and background), eight frames in four tags (`step_right`, `slide_left`, `step_left`, `slide_right`), with the step poses held longer than the FPS. Claude checked every frame with onion-skin previews before exporting. The project is [`ExampleAssets/pix_dance.pivxel`](ExampleAssets/pix_dance.pivxel).</sub>
+
+<p align="center">
   <img src="ExampleAssets/koala.png" alt="Koala holding a eucalyptus leaf, drawn by Claude in Pivxel" width="128">
   <img src="ExampleAssets/Sloth.png" alt="Sloth hanging from a branch, drawn by Claude in Pivxel" width="128">
   <img src="ExampleAssets/sprite.png" alt="Frog with a lily-pad hat, drawn by Claude in Pivxel" width="128">
