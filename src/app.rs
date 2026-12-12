@@ -1665,6 +1665,13 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
             .with_inner_size(LogicalSize::new(1200.0, 760.0))
             .with_min_inner_size(LogicalSize::new(640.0, 420.0));
         if let Some(ic) = icon {
+            // On Windows the taskbar uses the big icon, which with_window_icon
+            // does not set, so give it the same (possibly seasonal) image.
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attrs = attrs.with_taskbar_icon(Some(ic.clone()));
+            }
             attrs = attrs.with_window_icon(Some(ic));
         }
 
