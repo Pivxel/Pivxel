@@ -23,8 +23,10 @@ pub fn show_tool_column(ui: &mut PixUi<'_>, rect: Rect, active_tool: &mut ToolKi
             (ToolKind::Ellipse, IconKind::Ellipse, "Ellipse (O)  Shift: circle, Ctrl: filled"),
         ],
         &[
-            (ToolKind::Select, IconKind::Select, "Select (M)  Ctrl+A all, Esc clears"),
+            (ToolKind::Select, IconKind::Select, "Select (M)  Shift: add, Ctrl: subtract, Ctrl+A all, Esc clears"),
             (ToolKind::Move, IconKind::Move, "Move (V)  Drag or arrow keys"),
+            (ToolKind::MagicWand, IconKind::MagicWand, "Magic Wand (W)  Shift: add, Ctrl: subtract"),
+            (ToolKind::Lasso, IconKind::Lasso, "Lasso (Q)  Shift: add, Ctrl: subtract"),
         ],
     ];
     let size = rect.w - 6;
@@ -314,6 +316,20 @@ pub fn show_toolbar(
             guard.shape_filled = !guard.shape_filled;
         }
         x += 19;
+    } else if *active_tool == ToolKind::MagicWand {
+        let contiguous = shared_state.lock().expect("studio state lock").wand_contiguous;
+        if ui.button(
+            Rect::new(x, y, 26, h),
+            "All",
+            None,
+            !contiguous,
+            !tile_layer,
+            Some("Select by Color: pick every pixel of that color on the layer, not just connected ones"),
+        ) {
+            let mut guard = shared_state.lock().expect("studio state lock");
+            guard.wand_contiguous = !guard.wand_contiguous;
+        }
+        x += 28;
     }
 
     if x != ctx_start {

@@ -100,6 +100,7 @@ pub fn tool_definitions() -> Value {
         list.extend(super::art::definitions());
         list.extend(super::tiles::definitions());
         list.extend(super::anim::definitions());
+        list.extend(super::select::definitions());
     }
     tools
 }
@@ -600,6 +601,7 @@ fn handle_tools_call(
         "save_project" => call_save_project(args, state),
         "load_project" => call_load_project(args, state),
         "get_canvas_state" => call_get_canvas_state(args, state),
+        "select" => super::select::select(args, state),
         other => match super::art::dispatch(other, args, state).or_else(|| super::tiles::dispatch(other, args, state)).or_else(|| super::anim::dispatch(other, args, state)) {
             Some(result) => result,
             None => Err((INVALID_PARAMS, format!("Unknown tool: {}", other))),
@@ -1236,7 +1238,7 @@ mod tests {
             Some(&cb),
         )
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 49);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 53);
     }
 
     #[test]

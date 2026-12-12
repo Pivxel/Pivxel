@@ -64,6 +64,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Symmetry Drawing**: Turn on `MX` (`H`) and/or `MY` (`J`) in the toolbar and Pencil, Eraser, Shade, Line, Rectangle and Ellipse strokes are mirrored across the canvas center, with a dashed guide showing the axes. It is off on tilemap layers.
 - **Rotate & Scale Selections**: The Transform menu rotates 90° / 180°, flips, doubles or halves the selection (or the whole layer when nothing is selected), and Rotate / Scale… takes any angle or exact size. Free rotation is RotSprite-style (Scale2x, nearest-neighbor rotate, shrink), so edges stay crisp and no new colors appear.
 - **Palette Import & Export**: Load and save palettes as GIMP / Aseprite `.gpl`, JASC `.pal` or plain `.hex` (what Lospec downloads) from the palette panel or the Sprite menu.
+- **Magic Wand, Lasso & Shaped Selections**: Selections can be any shape. Magic Wand (`W`) picks connected pixels of one color, or every pixel of that color; Lasso (`Q`) selects inside a freehand loop. `Shift` adds and `Ctrl` subtracts with any selection tool. Move, cut / copy, delete, the Transform menu and drawing tools all follow the shape, and the `select` MCP tool does the same for Claude.
 
 ---
 
@@ -199,6 +200,7 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `transform` | `op` *(rotate_cw, rotate_ccw, rotate_180, flip_x, flip_y, rotate, scale)*, `angle`, `width`, `height`, `x`, `y`, `w`, `h` | Rotate, flip or scale the selection (or the whole active layer) as one undo step. `rotate` takes any angle with RotSprite-style crisp edges; `scale` is nearest-neighbor to an exact size. x, y, w, h select the region first. |
 | `load_palette` | `path` *(required)* | Replace the palette from a `.gpl`, JASC `.pal` or `.hex` file. |
 | `save_palette` | `path` *(required)*, `format` *(gpl, pal, hex; default from extension)* | Write the palette to a file. |
+| `select` | `mode` *(rect, magic_wand, by_color, polygon, all, none)*, `op` *(replace, add, subtract)*, `x`, `y`, `w`, `h`, `contiguous`, `color`, `points` | Set the selection: a rectangle, a magic-wand pick (connected or all pixels of a color), a color, or a polygon (`points` as `[[x, y], ...]`; pixels whose centers are inside). Returns bounds and pixel count. |
 
 ---
 
@@ -220,6 +222,9 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `Space` | Toggle animation **Play / Pause** (or hold + drag to pan the canvas) |
 | Middle / Right Mouse Drag | **Pan** canvas viewport |
 | Mouse Wheel | **Zoom** toward cursor |
+| `W` | **Magic Wand**: select the clicked color (connected pixels; toggle **All** in the toolbar to select every pixel of that color) |
+| `Q` | **Lasso**: drag a freehand loop to select the pixels inside it |
+| `Shift` / `Ctrl` + select | With Select, Magic Wand or Lasso: add to / subtract from the current selection |
 
 ### Animation Timeline & Export
 

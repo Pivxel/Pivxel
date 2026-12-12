@@ -71,7 +71,7 @@ pub fn show_transform_modal(
 
     let (target, can_edit) = {
         let g = shared_state.lock().expect("studio state lock");
-        let target = match g.selection {
+        let target = match &g.selection {
             Some(s) => format!("Selection {}x{}", s.w, s.h),
             None => format!("Whole layer {}x{}", g.doc.width, g.doc.height),
         };
@@ -140,7 +140,7 @@ fn run(shared_state: &SharedStudioState, tool_ctrl: &mut ToolController, modal: 
     modal.status = Some(match g.transform_selection(op) {
         Ok(0) => Ok("Nothing changed".to_string()),
         Ok(_) => {
-            let size = g.selection.map(|s| format!(" (now {}x{})", s.w, s.h)).unwrap_or_default();
+            let size = g.selection.as_ref().map(|s| format!(" (now {}x{})", s.w, s.h)).unwrap_or_default();
             Ok(format!("Done{}", size))
         }
         Err(e) => Err(e),

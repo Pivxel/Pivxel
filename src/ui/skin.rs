@@ -311,6 +311,8 @@ pub enum IconKind {
     Duplicate,
     FilledRect,
     IsoGrid,
+    MagicWand,
+    Lasso,
 }
 
 pub struct Sprite9 {
@@ -864,6 +866,28 @@ pub fn icon_bitmap(kind: IconKind) -> &'static [&'static str; 9] {
             ".#ooooo#.",
             ".#######.",
             ".........",
+        ],
+        IconKind::MagicWand => &[
+            ".....o...",
+            "...o.o.o.",
+            "....ooo..",
+            "...oo.oo.",
+            "...##o...",
+            "..##.o...",
+            ".##......",
+            "##.......",
+            "#........",
+        ],
+        IconKind::Lasso => &[
+            ".........",
+            "..#.#.#..",
+            ".#.....#.",
+            "#.......#",
+            ".#.....#.",
+            "..#.#.#..",
+            "...o.....",
+            "..o......",
+            "..oo.....",
         ],
     }
 }

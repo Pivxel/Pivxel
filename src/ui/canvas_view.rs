@@ -255,7 +255,7 @@ pub fn show_canvas_view(
     }
 
     cache.sync(shared_state, viewport.onion_skin, ui.start_time.elapsed().as_millis() as u64);
-    let selection = shared_state.lock().expect("studio state lock").selection;
+    let selection = shared_state.lock().expect("studio state lock").selection.clone();
 
     // Render workspace background
     let prev_clip = ui.buf.clip_rect();
@@ -391,16 +391,70 @@ pub fn show_canvas_view(
         th.outline,
     );
 
+    // Marching-ants outline of a shaped selection: every edge between a
+    // selected and an unselected pixel, over the part that is on screen.
+    let phase = (ui.start_time.elapsed().as_millis() / 150) as i32;
+    let ant = |d: i32| {
+        if (d + phase).rem_euclid(8) < 4 { RgbaColor::WHITE } else { RgbaColor::new(20, 18, 28, 255) }
+    };
+    if let Some(sel) = selection.as_ref().filter(|s| !s.is_rect()) {
+        let sx = |x: i32| (canvas_x + x as f32 * zoom).floor() as i32;
+        let sy = |y: i32| (canvas_y + y as f32 * zoom).floor() as i32;
+        let cx0 = (((avail_rect.x as f32 - canvas_x) / zoom).floor() as i32).max(sel.x);
+        let cx1 = (((avail_rect.right() as f32 - canvas_x) / zoom).ceil() as i32).min(sel.x + sel.w as i32);
+        let cy0 = (((avail_rect.y as f32 - canvas_y) / zoom).floor() as i32).max(sel.y);
+        let cy1 = (((avail_rect.bottom() as f32 - canvas_y) / zoom).ceil() as i32).min(sel.y + sel.h as i32);
+        for cy in cy0..cy1 {
+            for cx in cx0..cx1 {
+                if !sel.contains(cx, cy) {
+                    continue;
+                }
+                let (x0, y0, x1, y1) = (sx(cx), sy(cy), sx(cx + 1) - 1, sy(cy + 1) - 1);
+                if !sel.contains(cx, cy - 1) {
+                    for x in x0..=x1 {
+                        ui.buf.put_pixel(x, y0, ant(x + y0));
+                    }
+                }
+                if !sel.contains(cx, cy + 1) {
+                    for x in x0..=x1 {
+                        ui.buf.put_pixel(x, y1, ant(x + y1));
+                    }
+                }
+                if !sel.contains(cx - 1, cy) {
+                    for y in y0..=y1 {
+                        ui.buf.put_pixel(x0, y, ant(x0 + y));
+                    }
+                }
+                if !sel.contains(cx + 1, cy) {
+                    for y in y0..=y1 {
+                        ui.buf.put_pixel(x1, y, ant(x1 + y));
+                    }
+                }
+            }
+        }
+    }
+
+    // Lasso path while dragging, closed back to where it started.
+    let lasso = tool_ctrl.lasso_path();
+    if active_tool == ToolKind::Lasso && !lasso.is_empty() {
+        let center = |(x, y): (i32, i32)| {
+            ((canvas_x + (x as f32 + 0.5) * zoom).floor() as i32, (canvas_y + (y as f32 + 0.5) * zoom).floor() as i32)
+        };
+        let mut pts: Vec<(i32, i32)> = lasso.iter().map(|p| center(*p)).collect();
+        pts.push(pts[0]);
+        for seg in pts.windows(2) {
+            for (x, y) in crate::canvas::bresenham_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1) {
+                ui.buf.put_pixel(x, y, ant(x + y));
+            }
+        }
+    }
+
     // Marching-ants selection outline
-    if let Some(sel) = selection {
+    if let Some(sel) = selection.filter(|s| s.is_rect()) {
         let x0 = (canvas_x + sel.x as f32 * zoom).floor() as i32;
         let y0 = (canvas_y + sel.y as f32 * zoom).floor() as i32;
         let x1 = (canvas_x + (sel.x + sel.w as i32) as f32 * zoom).floor() as i32 - 1;
         let y1 = (canvas_y + (sel.y + sel.h as i32) as f32 * zoom).floor() as i32 - 1;
-        let phase = (ui.start_time.elapsed().as_millis() / 150) as i32;
-        let ant = |d: i32| {
-            if (d + phase).rem_euclid(8) < 4 { RgbaColor::WHITE } else { RgbaColor::new(20, 18, 28, 255) }
-        };
         for x in x0..=x1 {
             ui.buf.put_pixel(x, y0, ant(x - x0));
             ui.buf.put_pixel(x, y1, ant(x1 - x));

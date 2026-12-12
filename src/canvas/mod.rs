@@ -13,7 +13,7 @@ pub mod tools;
 pub mod transform;
 
 pub use reference::ReferenceImage;
-pub use selection::{Clip, Selection};
+pub use selection::{Clip, SelectOp, Selection};
 pub use tags::{AnimationTag, TagDirection};
 
 use std::sync::{Arc, Mutex};
@@ -47,7 +47,7 @@ pub struct StudioState {
     pub last_mcp_tool: Option<String>,
     /// Locked reference image drawn under the canvas; not saved or exported.
     pub reference: Option<ReferenceImage>,
-    /// Marquee selection on the canvas (not part of undo history).
+    /// Selected pixels on the canvas (not part of undo history).
     pub selection: Option<Selection>,
     /// Pixels from the last copy or cut.
     pub clipboard: Option<Clip>,
@@ -65,6 +65,8 @@ pub struct StudioState {
     pub iso: bool,
     /// Width of one iso tile in pixels; its height is half of this.
     pub iso_tile_w: u32,
+    /// Magic wand: only connected pixels (off = every pixel of that color).
+    pub wand_contiguous: bool,
 }
 
 impl Default for StudioState {
@@ -92,6 +94,7 @@ impl Default for StudioState {
             mirror_y: false,
             iso: false,
             iso_tile_w: 16,
+            wand_contiguous: true,
         }
     }
 }
@@ -370,8 +373,8 @@ impl StudioState {
 
     /// Copy the selection (or the whole layer) to the clipboard.
     pub fn copy_selection(&mut self) -> bool {
-        let sel = self.selection.unwrap_or_else(|| Selection::all(&self.doc));
-        match selection::copy_region(&self.doc, sel) {
+        let sel = self.selection.clone().unwrap_or_else(|| Selection::all(&self.doc));
+        match selection::copy_region(&self.doc, &sel) {
             Some(clip) => {
                 self.clipboard = Some(clip);
                 true
@@ -382,11 +385,11 @@ impl StudioState {
 
     /// Clear the selected pixels on the active layer as one undo step.
     pub fn delete_selection(&mut self) -> u32 {
-        let Some(sel) = self.selection else { return 0 };
+        let Some(sel) = self.selection.clone() else { return 0 };
         if self.doc.active_layer_ref().locked {
             return 0;
         }
-        self.apply_edit(|d| Ok(selection::clear_region(d, sel))).unwrap_or(0)
+        self.apply_edit(|d| Ok(selection::clear_region(d, &sel))).unwrap_or(0)
     }
 
     pub fn cut_selection(&mut self) -> bool {
@@ -399,7 +402,8 @@ impl StudioState {
 
     /// Rotate, flip or scale the selection (or the whole active layer when
     /// nothing is selected) as one undo step. The result stays centered on
-    /// where it was, and the selection grows or shrinks to match.
+    /// where it was, and the selection grows or shrinks to match (a shaped
+    /// selection turns with its pixels).
     pub fn transform_selection(&mut self, op: Transform) -> Result<u32, String> {
         if self.doc.active_layer_ref().locked {
             return Err("The active layer is locked".to_string());
@@ -408,17 +412,23 @@ impl StudioState {
             return Err("Transforms work on pixel layers, not tilemap layers".to_string());
         }
         let had_selection = self.selection.is_some();
-        let sel = self.selection.unwrap_or_else(|| Selection::all(&self.doc));
+        let sel = self.selection.clone().unwrap_or_else(|| Selection::all(&self.doc));
         let sel = sel.clamped(self.doc.width, self.doc.height).ok_or("The selection is outside the canvas")?;
-        let clip = selection::copy_region(&self.doc, sel).ok_or("Nothing to transform")?;
+        let clip = selection::copy_region(&self.doc, &sel).ok_or("Nothing to transform")?;
         let out = transform::apply(&clip, op)?;
         let (nx, ny) = (sel.x + (sel.w as i32 - out.w as i32) / 2, sel.y + (sel.h as i32 - out.h as i32) / 2);
+        let new_sel = if sel.is_rect() {
+            Some(Selection::rect(nx, ny, out.w, out.h))
+        } else {
+            let mask = transform::apply(&sel.mask_clip(), op)?;
+            Selection::from_clip_alpha(&mask, nx, ny)
+        };
         let n = self.apply_edit(|d| {
-            let cleared = selection::clear_region(d, sel);
+            let cleared = selection::clear_region(d, &sel);
             Ok(cleared + selection::stamp(d, &out, nx, ny))
         })?;
         if had_selection {
-            self.selection = Some(Selection { x: nx, y: ny, w: out.w, h: out.h });
+            self.selection = new_sel;
             self.revision += 1;
         }
         Ok(n)
@@ -433,10 +443,11 @@ impl StudioState {
         }
         let (x, y) = self
             .selection
+            .as_ref()
             .and_then(|s| s.clamped(self.doc.width, self.doc.height))
             .map_or((0, 0), |s| (s.x, s.y));
         let _ = self.apply_edit(|d| Ok(selection::stamp(d, &clip, x, y)));
-        self.selection = Some(Selection { x, y, w: clip.w, h: clip.h });
+        self.selection = Some(Selection::rect(x, y, clip.w, clip.h));
         self.revision += 1;
         true
     }
