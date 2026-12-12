@@ -3,6 +3,7 @@ mod art;
 mod tiles;
 mod sprite_ops;
 mod select;
+mod sheets;
 pub mod bridge;
 pub mod handlers;
 pub mod protocol;

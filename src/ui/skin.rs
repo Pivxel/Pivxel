@@ -313,6 +313,8 @@ pub enum IconKind {
     IsoGrid,
     MagicWand,
     Lasso,
+    Gradient,
+    RadialGradient,
 }
 
 pub struct Sprite9 {
@@ -888,6 +890,29 @@ pub fn icon_bitmap(kind: IconKind) -> &'static [&'static str; 9] {
             "...o.....",
             "..o......",
             "..oo.....",
+        ],
+        // Placeholder: a dithered fill from solid to empty.
+        IconKind::Gradient => &[
+            ".........",
+            "#########",
+            "#oooo#.##",
+            "#ooo#.#.#",
+            "#oo#.#..#",
+            "#o#.#...#",
+            "##.#....#",
+            "#########",
+            ".........",
+        ],
+        IconKind::RadialGradient => &[
+            ".........",
+            "..#####..",
+            ".##.#.##.",
+            "##.ooo.##",
+            "#.ooooo.#",
+            "##.ooo.##",
+            ".##.#.##.",
+            "..#####..",
+            ".........",
         ],
     }
 }

@@ -67,6 +67,8 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Merge, Flatten, Crop & Reverse**: Layer > Merge Down and Flatten keep the look of the layers (opacity baked in, hidden layers left out). Sprite > Crop to Selection and Autocrop trim every frame and layer and keep the reference image, tilemaps and tags in place. Frame > Reverse Frames flips the Shift+clicked range (or every frame), with tags and frame timings following their frames.
 - **Replace Color**: Sprite > Replace Color… swaps one color for another (starting from the primary and secondary colors) with a tolerance, on the active layer or all layers, in the active frame or all frames, as one undo step.
 - **Magic Wand, Lasso & Shaped Selections**: Selections can be any shape. Magic Wand (`W`) picks connected pixels of one color, or every pixel of that color; Lasso (`Q`) selects inside a freehand loop. `Shift` adds and `Ctrl` subtracts with any selection tool. Move, cut / copy, delete, the Transform menu and drawing tools all follow the shape, and the `select` MCP tool does the same for Claude.
+- **Sprite Sheet Import**: File > Import Sprite Sheet… cuts a PNG into frames by cell size or columns × rows, with offset and padding, a live frame count, and an option to skip empty cells. If an Aseprite or TexturePacker JSON (array or hash, like Pivxel's own sheet export) sits next to the PNG, its frame rects, durations and tags are used instead. Also `pivxel-cli import` and the `import_sprite_sheet` MCP tool.
+- **Gradient Tool** (`Shift+G`): Drag a line to fill the selection, or the same-color area under the start point when nothing is selected, from the primary to the secondary color. **Dither** (default) mixes only the two colors in an ordered 4×4 Bayer pattern, **Steps** bands through the palette colors between them (or a few blended bands if they aren't both in the palette), **Smooth** blends RGBA. Linear or radial, live preview, `Shift` snaps to 45°, respects layer locks and alpha lock, one undo step. Symmetry doesn't apply to gradients.
 
 ---
 
@@ -111,6 +113,7 @@ pivxel-cli run frog.pivxel set_tag '{"name":"walk","from":2,"to":5,"direction":"
 pivxel-cli export frog.pivxel --tag walk --sheet out/frog_walk.png --json --gif out/frog_walk.gif --scale 2
 pivxel-cli preview frog.pivxel --tag walk --onion prev -o check.png
 pivxel-cli tools
+pivxel-cli import hero_sheet.png hero.pivxel --cell 16x16 --padding 1
 ```
 
 `run` calls any MCP tool by name on the file and saves it if the tool changed it (`--out` to save elsewhere, `--image-out` to keep an image the tool returns).
@@ -206,6 +209,8 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `crop` / `autocrop` | `x`, `y`, `w`, `h` *(crop, optional: default is the selection)* | Crop every frame and layer to a rectangle, or trim the transparent border shared by all frames and layers. The reference image moves along; with tilemap layers the crop starts on the tile grid. |
 | `reverse_frames` | `from`, `to` or `tag` *(optional: default all frames)* | Reverse a run of frames. Durations stay with their frames; tags inside the range are mirrored. |
 | `select` | `mode` *(rect, magic_wand, by_color, polygon, all, none)*, `op` *(replace, add, subtract)*, `x`, `y`, `w`, `h`, `contiguous`, `color`, `points` | Set the selection: a rectangle, a magic-wand pick (connected or all pixels of a color), a color, or a polygon (`points` as `[[x, y], ...]`; pixels whose centers are inside). Returns bounds and pixel count. |
+| `import_sprite_sheet` | `path` *(required)*, `frame_width`, `frame_height` or `columns`, `rows`, `offset_x`, `offset_y`, `padding_x`, `padding_y`, `json` *(auto, none or a path)*, `skip_empty` *(default true)* | Replace the sprite with frames cut from a sheet PNG, as one undo step. Uses the frame rects, durations and tags of an Aseprite / TexturePacker JSON beside the PNG when there is one. |
+| `gradient_fill` | `x0`, `y0`, `x1`, `y1` *(required)*, `colors` *([from, to])*, `mode` *(dither, palette_steps, smooth)*, `shape` *(linear, radial)*, `x`, `y`, `w`, `h`, `region` *(contiguous, layer)*, `alpha_lock` | Gradient over a rect, the whole layer, or the same-color area under `(x0, y0)`. `dither` (default) adds no new colors. One undo step. |
 
 ---
 
@@ -221,6 +226,7 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `G` | **Bucket Fill** tool (4-connected flood fill) |
 | `D` | **Shade** brush (steps each pixel one shade darker along the palette, `Shift` lightens) |
 | `X` / `Y` / `R` | On a tilemap layer: flip the brush tile horizontally / vertically, rotate it 90° |
+| `Shift+G` | **Gradient** tool (drag from start to end; Dither / Steps / Smooth, linear or radial in the toolbar) |
 | `Ctrl+,` | **Preferences** |
 | `Ctrl+Z` | **Undo** |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | **Redo** |

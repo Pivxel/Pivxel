@@ -1,5 +1,6 @@
 pub mod document;
 pub mod draw;
+pub mod gradient;
 pub mod history;
 pub mod icon;
 pub mod layer;
@@ -68,6 +69,9 @@ pub struct StudioState {
     pub iso_tile_w: u32,
     /// Magic wand: only connected pixels (off = every pixel of that color).
     pub wand_contiguous: bool,
+    /// Gradient tool: how the two colors mix (dither by default) and its shape.
+    pub gradient_mode: gradient::GradientMode,
+    pub gradient_shape: gradient::GradientShape,
 }
 
 impl Default for StudioState {
@@ -96,6 +100,8 @@ impl Default for StudioState {
             iso: false,
             iso_tile_w: 16,
             wand_contiguous: true,
+            gradient_mode: gradient::GradientMode::Dither,
+            gradient_shape: gradient::GradientShape::Linear,
         }
     }
 }

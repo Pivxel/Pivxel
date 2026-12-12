@@ -19,6 +19,7 @@ pub mod timeline_panel;
 pub mod toolbar;
 pub mod transform_modal;
 pub mod replace_color_modal;
+pub mod sheet_import_modal;
 
 use std::time::Instant;
 
@@ -221,5 +222,6 @@ pub fn tool_label(tool: ToolKind) -> &'static str {
         ToolKind::Shade => "Shade",
         ToolKind::MagicWand => "Magic Wand",
         ToolKind::Lasso => "Lasso",
+        ToolKind::Gradient => "Gradient",
     }
 }

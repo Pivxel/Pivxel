@@ -186,6 +186,7 @@ pub struct PivxelApp {
     cursor_want: CursorKind,
     cursor_applied: Option<(CursorKind, u32)>,
     cursor_cache: std::collections::HashMap<(CursorKind, u32), CustomCursor>,
+    pub sheet_import: crate::ui::sheet_import_modal::SheetImportModalState,
 }
 
 impl PivxelApp {
@@ -264,6 +265,7 @@ impl PivxelApp {
             cursor_want: CursorKind::Arrow,
             cursor_applied: None,
             cursor_cache: std::collections::HashMap::new(),
+            sheet_import: Default::default(),
         }
     }
 
@@ -899,11 +901,39 @@ impl PivxelApp {
                 self.focused_input = None;
                 self.replace_color_modal.open_with(from, to);
             }
+            ImportSpriteSheet => {
+                if !self.confirm_discard() {
+                    return;
+                }
+                if let Some(p) = rfd::FileDialog::new().add_filter("PNG sprite sheet", &["png"]).pick_file() {
+                    self.focused_input = None;
+                    if let Err(e) = self.sheet_import.open_path(&p) {
+                        self.set_notice(Err(e));
+                    }
+                }
+            }
         }
     }
 
+    /// Replace the sprite with one made by File > Import Sprite Sheet.
+    fn install_imported_sheet(&mut self, doc: CanvasDocument, msg: String) {
+        self.tool_ctrl.abort_stroke();
+        {
+            let mut g = self.shared_state.lock().expect("studio state lock");
+            g.doc = doc;
+            g.selection = None;
+            g.history.clear();
+            g.revision += 1;
+        }
+        self.current_path = None;
+        self.mark_saved();
+        self.viewport.reset_view();
+        self.view = View::Editor;
+        self.set_notice(Ok(msg));
+    }
+
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.sheet_import.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -917,6 +947,7 @@ impl PivxelApp {
                     self.tag_modal.open = false;
                     self.tag_modal.range_anchor = None;
                     self.replace_color_modal.open = false;
+                    self.sheet_import.open = false;
                 }
             }
             return;
@@ -1006,6 +1037,8 @@ impl PivxelApp {
                         'q' => Some(ToolKind::Lasso),
                         _ => None,
                     };
+                    // Shift+G: Gradient (plain G stays the bucket).
+                    let next_tool = if shift && lower == 'g' { Some(ToolKind::Gradient) } else { next_tool };
                     if let Some(tool) = next_tool {
                         if tool != self.active_tool {
                             if self.tool_ctrl.is_stroke_active() {
@@ -1121,7 +1154,8 @@ impl PivxelApp {
             || self.tilemap_modal.open
             || self.transform_modal.open
             || self.tag_modal.open
-            || self.replace_color_modal.open;
+            || self.replace_color_modal.open
+            || self.sheet_import.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -1186,6 +1220,7 @@ impl PivxelApp {
         let mut new_sprite = None;
         let mut saved_prefs = None;
         let mut tilemap_msg = None;
+        let mut imported_sheet = None;
 
         // 2. Chrome, panels / home, modals, menu, tooltip
         {
@@ -1299,6 +1334,7 @@ impl PivxelApp {
                 crate::ui::tilemap_ui::show_tile_editor(&mut ui, &self.shared_state, &mut self.tile_dialogs.editor);
                 crate::ui::tilemap_ui::show_terrain_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.terrain);
                 crate::ui::tilemap_ui::show_anim_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.anim);
+                imported_sheet = crate::ui::sheet_import_modal::show_sheet_import_modal(&mut ui, &mut self.sheet_import);
             } else {
                 ui.modal_blocking = false;
                 menu_action = show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx);
@@ -1309,6 +1345,9 @@ impl PivxelApp {
 
         if let Some(m) = tilemap_msg {
             self.set_notice(Ok(m));
+        }
+        if let Some((doc, msg)) = imported_sheet {
+            self.install_imported_sheet(doc, msg);
         }
         if let Some(p) = saved_prefs {
             self.prefs = p;
@@ -1364,6 +1403,9 @@ impl PivxelApp {
             self.focused_input = None;
         }
         if !self.replace_color_modal.open && self.focused_input.is_some_and(crate::ui::replace_color_modal::ReplaceColorModalState::owns_input) {
+            self.focused_input = None;
+        }
+        if !self.sheet_import.open && self.focused_input.is_some_and(crate::ui::sheet_import_modal::SheetImportModalState::owns_input) {
             self.focused_input = None;
         }
         if self.export_modal.mode != ExportMode::SpriteSheet
