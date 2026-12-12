@@ -1,0 +1,6 @@
+{
+  "name": "Face the Other Way",
+  "author": "Pivxel",
+  "version": "1.0.0",
+  "description": "Flips the active layer in every frame, to turn a walk cycle around."
+}

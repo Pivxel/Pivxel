@@ -8,3 +8,4 @@ pub mod preview;
 pub mod project;
 pub mod ui;
 pub mod sheet_import;
+pub mod mods;

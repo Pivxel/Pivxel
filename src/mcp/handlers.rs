@@ -561,6 +561,20 @@ pub(super) fn opt_bool(args: &Map<String, Value>, key: &str, default: bool) -> R
     }
 }
 
+/// Run one MCP tool directly (used by Lua mods). A tool's text reply comes back
+/// as parsed JSON when it is JSON, otherwise as a string; images are left out.
+/// Tool errors and bad arguments come back as `Err` with the message.
+pub fn run_tool(name: &str, args: Map<String, Value>, state: &SharedStudioState) -> Result<Value, String> {
+    let params = serde_json::json!({ "name": name, "arguments": Value::Object(args) });
+    let (result, _) = handle_tools_call(Some(&params), state).map_err(|(_, msg)| msg)?;
+    let texts: Vec<String> = result.content.into_iter().filter_map(|c| c.text).collect();
+    let text = texts.join("\n");
+    if result.is_error {
+        return Err(text);
+    }
+    Ok(serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
+}
+
 fn handle_tools_call(
     params: Option<&Value>,
     state: &SharedStudioState,
