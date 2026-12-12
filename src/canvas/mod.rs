@@ -7,6 +7,7 @@ pub mod lint;
 pub mod palette;
 pub mod reference;
 pub mod selection;
+pub mod sprite_ops;
 pub mod tags;
 pub mod tilemap;
 pub mod tools;
@@ -442,7 +443,9 @@ impl StudioState {
     }
 
     pub fn undo(&mut self) -> bool {
+        let origin = self.doc.origin;
         if self.history.undo(&mut self.doc) {
+            self.follow_origin(origin);
             self.revision += 1;
             true
         } else {
@@ -451,7 +454,9 @@ impl StudioState {
     }
 
     pub fn redo(&mut self) -> bool {
+        let origin = self.doc.origin;
         if self.history.redo(&mut self.doc) {
+            self.follow_origin(origin);
             self.revision += 1;
             true
         } else {

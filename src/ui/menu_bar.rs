@@ -57,6 +57,12 @@ pub enum MenuAction {
     IsoTile8,
     IsoTile16,
     IsoTile32,
+    MergeDown,
+    Flatten,
+    CropToSelection,
+    Autocrop,
+    ReplaceColor,
+    ReverseFrames,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -81,6 +87,10 @@ pub struct MenuContext {
     pub mirror_y: bool,
     pub iso: bool,
     pub iso_tile_w: u32,
+    /// The active layer has a pixel layer below it that can take a merge.
+    pub can_merge_down: bool,
+    /// The sprite has tilemap layers and the selection doesn't start on their grid.
+    pub crop_off_tile_grid: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -160,6 +170,15 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 item("Load Palette...", "", LoadPalette, e),
                 item("Save Palette...", "", SavePalette, e),
+                Entry::Sep,
+                item(
+                    if c.crop_off_tile_grid { "Crop (selection off tile grid)" } else { "Crop to Selection" },
+                    "",
+                    CropToSelection,
+                    e && c.has_selection && !c.crop_off_tile_grid,
+                ),
+                item("Autocrop", "", Autocrop, e),
+                item("Replace Color...", "", ReplaceColor, e),
             ],
         ),
         (
@@ -174,6 +193,9 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 item("Flip Horizontal", "", FlipLayerH, e && !c.tile_layer),
                 item("Flip Vertical", "", FlipLayerV, e && !c.tile_layer),
+                Entry::Sep,
+                item("Merge Down", "", MergeDown, e && c.can_merge_down),
+                item("Flatten", "", Flatten, e && c.many_layers),
             ],
         ),
         (
@@ -201,6 +223,8 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 item("Delete Frame", "", DeleteFrame, e && c.many_frames),
                 Entry::Sep,
                 check("Play Animation", "Space", PlayPause, e, c.playing),
+                Entry::Sep,
+                item("Reverse Frames", "", ReverseFrames, e && c.many_frames),
             ],
         ),
         (

@@ -18,6 +18,7 @@ pub mod tilemap_ui;
 pub mod timeline_panel;
 pub mod toolbar;
 pub mod transform_modal;
+pub mod replace_color_modal;
 
 use std::time::Instant;
 
