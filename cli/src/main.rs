@@ -94,6 +94,9 @@ enum Cmd {
         /// Hide the pixel grid
         #[arg(long)]
         no_grid: bool,
+        /// Repeat the sprite to check seams: off, both, x, y
+        #[arg(long, default_value = "off")]
+        tiled: String,
     },
     /// Call any Pivxel MCP tool on a file, then save it if it changed
     Run {
@@ -184,7 +187,7 @@ fn run(cmd: Cmd) -> Result<(), String> {
             }
             Ok(())
         }
-        Cmd::Preview { file, out, all, frame, tag, onion, scale, no_grid } => {
+        Cmd::Preview { file, out, all, frame, tag, onion, scale, no_grid, tiled } => {
             let doc = open_any(&file)?;
             let frames = if let Some(t) = tag {
                 doc.tag(&t)?.range()
@@ -205,6 +208,8 @@ fn run(cmd: Cmd) -> Result<(), String> {
                 "both" => OnionMode::Both,
                 o => return Err(format!("Unknown --onion '{}' (off, prev, next, both)", o)),
             };
+            let tiled = pivxel::canvas::TiledMode::parse(&tiled)
+                .ok_or_else(|| format!("Unknown --tiled '{}' (off, both, x, y)", tiled))?;
             let mut st = StudioState::new();
             st.doc = doc;
             let p = render_preview(
@@ -219,6 +224,7 @@ fn run(cmd: Cmd) -> Result<(), String> {
                     columns: 4,
                     layer: None,
                     onion,
+                    tiled,
                 },
             )?;
             write_file(&out, &p.png)?;

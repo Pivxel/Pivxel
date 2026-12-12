@@ -11,6 +11,8 @@ pub mod tags;
 pub mod tilemap;
 pub mod tools;
 pub mod transform;
+pub mod blend;
+pub mod tiled;
 
 pub use reference::ReferenceImage;
 pub use selection::{Clip, Selection};
@@ -27,6 +29,8 @@ pub use layer::{blend_over, Frame, Layer};
 pub use palette::{parse_hex_color, Palette, PaletteFormat, RgbaColor};
 pub use tools::{bresenham_line, brush_bounds, brush_offsets, sample_eyedropper, ToolController, ToolKind};
 pub use transform::Transform;
+pub use blend::BlendMode;
+pub use tiled::TiledMode;
 
 pub type SharedStudioState = Arc<Mutex<StudioState>>;
 pub type RepaintCallback = Arc<dyn Fn() + Send + Sync>;
@@ -65,6 +69,10 @@ pub struct StudioState {
     pub iso: bool,
     /// Width of one iso tile in pixels; its height is half of this.
     pub iso_tile_w: u32,
+    /// Tiled mode: the canvas is shown repeated and strokes wrap around the edges (not saved).
+    pub tiled: TiledMode,
+    /// Dim the repeated copies in tiled mode so the real canvas stands out.
+    pub tiled_dim: bool,
 }
 
 impl Default for StudioState {
@@ -92,6 +100,8 @@ impl Default for StudioState {
             mirror_y: false,
             iso: false,
             iso_tile_w: 16,
+            tiled: TiledMode::Off,
+            tiled_dim: true,
         }
     }
 }

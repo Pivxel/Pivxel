@@ -215,6 +215,34 @@ mod tests {
     }
 
     #[test]
+    fn blend_mode_round_trips_and_defaults_to_normal() {
+        use crate::canvas::BlendMode;
+        let dir = std::env::temp_dir().join("pivxel_project_blend_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = CanvasDocument::new_canvas(2, 2, RgbaColor::WHITE).unwrap();
+        doc.manage_layer("create", "Shade").unwrap();
+        doc.set_layer_blend(1, BlendMode::ColorBurn).unwrap();
+        let p = dir.join("blend.pivxel");
+        save_project(&doc, &p).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("\"blend\": \"color_burn\""));
+        assert_eq!(text.matches("\"blend\"").count(), 1, "normal layers don't write the field");
+        let back = open_any(&p).unwrap();
+        assert_eq!(back, doc);
+        assert_eq!(back.frames[0].layers[1].blend, BlendMode::ColorBurn);
+
+        // Older projects have no blend field: they load as Normal.
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for f in old["frames"].as_array_mut().unwrap() {
+            for l in f["layers"].as_array_mut().unwrap() {
+                l.as_object_mut().unwrap().remove("blend");
+            }
+        }
+        let old_doc: CanvasDocument = serde_json::from_value(old).unwrap();
+        assert!(old_doc.frames[0].layers.iter().all(|l| l.blend == BlendMode::Normal));
+    }
+
+    #[test]
     fn recent_files_dedupe_and_folders() {
         let mut r = RecentFiles::default();
         r.push(Path::new("/x/a.pivxel"));

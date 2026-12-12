@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::blend::BlendMode;
 use super::palette::RgbaColor;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,6 +14,9 @@ pub struct Layer {
     /// Locked layers ignore the drawing tools.
     #[serde(default)]
     pub locked: bool,
+    /// How the layer mixes with the layers under it (missing = Normal).
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend: BlendMode,
     /// Set on tilemap layers: which tile sits in each cell. `pixels` is
     /// then rendered from these cells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,6 +44,7 @@ impl Layer {
             pixels: vec![fill; len],
             opacity: 255,
             locked: false,
+            blend: BlendMode::Normal,
             tiles: None,
         }
     }

@@ -102,9 +102,11 @@ pub fn brush_offsets(size: u32, circle: bool) -> Vec<(i32, i32)> {
     out
 }
 
-/// The pixel plus its mirror images when symmetry is on (no duplicates).
+/// The pixel (wrapped into the canvas in tiled mode) plus its mirror images
+/// when symmetry is on (no duplicates).
 pub fn mirrored_points(state: &StudioState, x: i32, y: i32) -> Vec<(i32, i32)> {
     let (w, h) = (state.doc.width as i32, state.doc.height as i32);
+    let (x, y) = state.wrap_point(x, y);
     let mut pts = vec![(x, y)];
     if state.mirror_x {
         pts.push((w - 1 - x, y));
@@ -145,6 +147,7 @@ fn mirror_changes(state: &mut StudioState, base: &[RgbaColor]) {
 }
 
 pub fn sample_eyedropper(state: &mut StudioState, x: i32, y: i32) -> Option<RgbaColor> {
+    let (x, y) = state.wrap_point(x, y);
     let composited = state.doc.composite_pixel(state.doc.active_frame, x, y)?;
     let sampled = if composited.a > 0 {
         composited
@@ -246,6 +249,7 @@ impl ToolController {
                 false
             }
             ToolKind::BucketFill => {
+                let (x, y) = state.wrap_point(x, y);
                 let snapshot = state.doc.clone();
                 let base = state.doc.active_layer_ref().pixels.clone();
                 if state.selection.map_or(false, |s| !s.contains(x, y)) {
@@ -611,6 +615,7 @@ impl ToolController {
                 false
             }
             ToolKind::BucketFill => {
+                let (x, y) = state.wrap_point(x, y);
                 let Some((c, r, _)) = state.doc.tile_at(x, y) else { return false };
                 let snapshot = state.doc.clone();
                 let changed = match state.brush_terrain() {

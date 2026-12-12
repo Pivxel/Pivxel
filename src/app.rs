@@ -446,6 +446,8 @@ impl PivxelApp {
             mirror_y: g.mirror_y,
             iso: g.iso,
             iso_tile_w: g.iso_tile_w,
+            tiled: g.tiled,
+            tiled_dim: g.tiled_dim,
         }
     }
 
@@ -858,6 +860,19 @@ impl PivxelApp {
                 };
                 // Picking a tile size implies you want to see the grid.
                 g.iso = true;
+            }
+            TiledOff | TiledBoth | TiledX | TiledY => {
+                let mut g = state.lock().expect("studio state lock");
+                g.tiled = match action {
+                    TiledBoth => crate::canvas::TiledMode::Both,
+                    TiledX => crate::canvas::TiledMode::X,
+                    TiledY => crate::canvas::TiledMode::Y,
+                    _ => crate::canvas::TiledMode::Off,
+                };
+            }
+            ToggleTiledDim => {
+                let mut g = state.lock().expect("studio state lock");
+                g.tiled_dim = !g.tiled_dim;
             }
         }
     }

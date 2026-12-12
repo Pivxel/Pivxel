@@ -377,7 +377,7 @@ impl CanvasDocument {
                 None => &layer.pixels,
             };
             for (dst, &src) in out.iter_mut().zip(px) {
-                *dst = super::layer::blend_over(*dst, super::layer::with_opacity(src, layer.opacity));
+                *dst = super::blend::blend_pixel(*dst, super::layer::with_opacity(src, layer.opacity), layer.blend);
             }
         }
         Ok(out)

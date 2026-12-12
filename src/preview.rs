@@ -3,7 +3,8 @@
 //! side) and several frames in one image.
 
 use crate::canvas::reference::under;
-use crate::canvas::{RgbaColor, StudioState};
+use crate::canvas::tiled::repeat_pixels;
+use crate::canvas::{RgbaColor, StudioState, TiledMode};
 use crate::export::encode_rgba_png;
 use crate::ui::font::{draw_text_into, measure_text, GLYPH_H};
 
@@ -44,6 +45,8 @@ pub struct PreviewOptions {
     pub layer: Option<usize>,
     /// Ghost neighbouring frames under each frame.
     pub onion: OnionMode,
+    /// Repeat each frame around itself (tiled mode) to check seams.
+    pub tiled: TiledMode,
 }
 
 pub struct Preview {
@@ -102,6 +105,8 @@ struct PanelSrc {
     w: u32,
     h: u32,
     pixels: Vec<RgbaColor>,
+    /// Ruler labels repeat with this period (the canvas size when tiled).
+    period: (u32, u32),
 }
 
 fn label_step(size: u32, scale: u32) -> u32 {
@@ -176,14 +181,14 @@ fn draw_panel(cv: &mut Canvas, ox: i32, oy: i32, p: &PanelSrc, s: u32, o: &Previ
         let step = label_step(p.w.max(p.h), s);
         let mut x = 0;
         while x < p.w {
-            let t = x.to_string();
+            let t = (x % p.period.0.max(1)).to_string();
             let cx = ix + (x * s) as i32 + si / 2 - text_w(&t) / 2;
             cv.text(cx, iy - rt - 1, &t, TEXT_DIM);
             x += step;
         }
         let mut y = 0;
         while y < p.h {
-            let t = y.to_string();
+            let t = (y % p.period.1.max(1)).to_string();
             let cy = iy + (y * s) as i32 + si / 2 - TEXT_H / 2;
             cv.text(ix - 3 - text_w(&t), cy, &t, TEXT_DIM);
             y += step;
@@ -268,7 +273,15 @@ pub fn render_preview(state: &StudioState, o: &PreviewOptions) -> Result<Preview
                 .collect();
             title.push_str(&format!(" ONION {}", names.join(" ")));
         }
-        panels.push(PanelSrc { title, w: doc.width, h: doc.height, pixels });
+        if o.tiled.is_on() {
+            let (nx, ny) = o.tiled.copies();
+            let (cx, cy) = (1 + 2 * nx as u32, 1 + 2 * ny as u32);
+            pixels = repeat_pixels(&pixels, doc.width, doc.height, cx, cy);
+            title.push_str(&format!(" TILED {}x{}", cx, cy));
+            panels.push(PanelSrc { title, w: doc.width * cx, h: doc.height * cy, pixels, period: (doc.width, doc.height) });
+            continue;
+        }
+        panels.push(PanelSrc { title, w: doc.width, h: doc.height, pixels, period: (doc.width, doc.height) });
     }
     if o.reference == ReferenceMode::Side {
         if let Some(r) = reference {
@@ -278,6 +291,7 @@ pub fn render_preview(state: &StudioState, o: &PreviewOptions) -> Result<Preview
                 w: r.width,
                 h: r.height,
                 pixels: r.pixels.clone(),
+                period: (r.width, r.height),
             });
         }
     }
@@ -361,6 +375,7 @@ mod tests {
             columns: 4,
             layer: None,
             onion: OnionMode::Off,
+            tiled: TiledMode::Off,
         };
         let p = render_preview(&st, &o).unwrap();
         let img = image::load_from_memory(&p.png).unwrap().to_rgba8();
@@ -390,6 +405,7 @@ mod tests {
             columns: 4,
             layer: None,
             onion: OnionMode::Prev,
+            tiled: TiledMode::Off,
         };
         let img = image::load_from_memory(&render_preview(&st, &o).unwrap().png).unwrap().to_rgba8();
         let ix = PAD as u32 + 1;
@@ -399,5 +415,34 @@ mod tests {
         assert!(ghost[0] > ghost[2] && ghost != [255, 255, 255, 255], "expected red ghost, got {:?}", ghost);
         // Frame 1's own pixel is drawn untouched.
         assert_eq!(img.get_pixel(ix + 15, iy + 5).0, [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn tiled_preview_repeats_the_canvas() {
+        let mut st = StudioState::new();
+        st.apply_create_canvas(2, 2, RgbaColor::TRANSPARENT, false).unwrap();
+        st.doc.set_pixel(0, 0, RgbaColor::rgb(255, 0, 0));
+        let o = PreviewOptions {
+            frames: vec![0],
+            scale: Some(10),
+            grid: false,
+            rulers: false,
+            reference: ReferenceMode::Off,
+            background: Some(RgbaColor::WHITE),
+            columns: 4,
+            layer: None,
+            onion: OnionMode::Off,
+            tiled: TiledMode::X,
+        };
+        let p = render_preview(&st, &o).unwrap();
+        let img = image::load_from_memory(&p.png).unwrap().to_rgba8();
+        let ix = PAD as u32 + 1;
+        let iy = PAD as u32 + (TEXT_H + 6) as u32 + 1;
+        // 3 copies across, 1 down: red at x = 0, 2, 4 of the 6x2 panel.
+        for cx in [0, 2, 4] {
+            assert_eq!(img.get_pixel(ix + cx * 10 + 5, iy + 5).0, [255, 0, 0, 255]);
+        }
+        assert_eq!(img.get_pixel(ix + 15, iy + 5).0, [255, 255, 255, 255]);
+        assert_eq!(img.get_pixel(ix + 5, iy + 15).0, [255, 255, 255, 255]);
     }
 }

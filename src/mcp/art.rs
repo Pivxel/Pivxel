@@ -35,7 +35,8 @@ pub(super) fn definitions() -> Vec<Value> {
                 "background": { "type": "string", "description": "Hex backdrop instead of the transparency checkerboard" },
                 "layer": { "type": "string", "description": "Show only this layer instead of the composite" },
                 "onion": { "type": "string", "enum": ["off", "prev", "next", "both"], "default": "off", "description": "Onion skin: ghost the previous frame (red) and/or next frame (blue) under each shown frame, to check motion and contact points between frames" },
-                "columns": { "type": "integer", "minimum": 1, "default": 4 }
+                "columns": { "type": "integer", "minimum": 1, "default": 4 },
+                "tiled": { "type": "string", "enum": ["off", "both", "x", "y"], "default": "off", "description": "Tiled mode: repeat each frame 3x3 (both), 3x1 (x) or 1x3 (y) to check that a texture or pattern tiles seamlessly; ruler numbers wrap at the canvas size" }
             }, "required": [] }
         }),
         json!({
@@ -391,6 +392,10 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         "both" => OnionMode::Both,
         other => return Ok((tool_err(format!("Unknown onion value '{}'", other)), false)),
     };
+    let tiled = match crate::canvas::TiledMode::parse(opt_str(args, "tiled")?.unwrap_or("off")) {
+        Some(t) => t,
+        None => return Ok((tool_err("Unknown tiled value (use off, both, x or y)".to_string()), false)),
+    };
     let opts = PreviewOptions {
         frames: frames.clone(),
         scale,
@@ -401,6 +406,7 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         columns,
         layer,
         onion,
+        tiled,
     };
     match render_preview(&g, &opts) {
         Ok(p) => {
@@ -413,6 +419,7 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
                 "image_size": [p.width, p.height],
                 "reference": format!("{:?}", reference).to_lowercase(),
                 "onion": format!("{:?}", onion).to_lowercase(),
+                "tiled": tiled.id(),
                 "note": "Ruler numbers label the pixel column/row directly under/beside them; thick grid lines every 8 px."
             });
             Ok((
