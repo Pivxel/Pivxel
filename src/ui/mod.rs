@@ -219,5 +219,7 @@ pub fn tool_label(tool: ToolKind) -> &'static str {
         ToolKind::Select => "Select",
         ToolKind::Move => "Move",
         ToolKind::Shade => "Shade",
+        ToolKind::MagicWand => "Magic Wand",
+        ToolKind::Lasso => "Lasso",
     }
 }

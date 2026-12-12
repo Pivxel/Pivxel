@@ -772,7 +772,7 @@ fn transform(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult
         if w < 1 || h < 1 {
             return Ok((tool_err("w and h must be at least 1".into()), false));
         }
-        Some(Selection { x, y, w: w as u32, h: h as u32 })
+        Some(Selection::rect(x, y, w as u32, h as u32))
     } else {
         None
     };
@@ -795,14 +795,14 @@ fn transform(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult
         other => return Ok((tool_err(format!("Unknown transform op '{}'", other)), false)),
     };
     let mut g = lock(state)?;
-    let previous = g.selection;
+    let previous = g.selection.clone();
     if region.is_some() {
         g.selection = region;
     }
     match g.transform_selection(op) {
         Ok(n) => {
             g.last_mcp_tool = Some("transform".to_string());
-            let sel = g.selection.map(|s| json!({ "x": s.x, "y": s.y, "w": s.w, "h": s.h }));
+            let sel = g.selection.as_ref().map(|s| json!({ "x": s.x, "y": s.y, "w": s.w, "h": s.h }));
             Ok((tool_ok(json!({ "changed": n, "selection": sel }).to_string()), true))
         }
         Err(e) => {

@@ -66,6 +66,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Palette Import & Export**: Load and save palettes as GIMP / Aseprite `.gpl`, JASC `.pal` or plain `.hex` (what Lospec downloads) from the palette panel or the Sprite menu.
 - **Merge, Flatten, Crop & Reverse**: Layer > Merge Down and Flatten keep the look of the layers (opacity baked in, hidden layers left out). Sprite > Crop to Selection and Autocrop trim every frame and layer and keep the reference image, tilemaps and tags in place. Frame > Reverse Frames flips the Shift+clicked range (or every frame), with tags and frame timings following their frames.
 - **Replace Color**: Sprite > Replace Color… swaps one color for another (starting from the primary and secondary colors) with a tolerance, on the active layer or all layers, in the active frame or all frames, as one undo step.
+- **Magic Wand, Lasso & Shaped Selections**: Selections can be any shape. Magic Wand (`W`) picks connected pixels of one color, or every pixel of that color; Lasso (`Q`) selects inside a freehand loop. `Shift` adds and `Ctrl` subtracts with any selection tool. Move, cut / copy, delete, the Transform menu and drawing tools all follow the shape, and the `select` MCP tool does the same for Claude.
 
 ---
 
@@ -204,6 +205,7 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `merge_down` / `flatten` | `layer` *(merge_down, optional)* | Merge the active layer into the one below, or all visible layers into one, in every frame. Opacity is baked in and hidden layers add nothing. Tilemap layers can't be merged down; flatten turns them into pixels. |
 | `crop` / `autocrop` | `x`, `y`, `w`, `h` *(crop, optional: default is the selection)* | Crop every frame and layer to a rectangle, or trim the transparent border shared by all frames and layers. The reference image moves along; with tilemap layers the crop starts on the tile grid. |
 | `reverse_frames` | `from`, `to` or `tag` *(optional: default all frames)* | Reverse a run of frames. Durations stay with their frames; tags inside the range are mirrored. |
+| `select` | `mode` *(rect, magic_wand, by_color, polygon, all, none)*, `op` *(replace, add, subtract)*, `x`, `y`, `w`, `h`, `contiguous`, `color`, `points` | Set the selection: a rectangle, a magic-wand pick (connected or all pixels of a color), a color, or a polygon (`points` as `[[x, y], ...]`; pixels whose centers are inside). Returns bounds and pixel count. |
 
 ---
 
@@ -225,6 +227,9 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `Space` | Toggle animation **Play / Pause** (or hold + drag to pan the canvas) |
 | Middle / Right Mouse Drag | **Pan** canvas viewport |
 | Mouse Wheel | **Zoom** toward cursor |
+| `W` | **Magic Wand**: select the clicked color (connected pixels; toggle **All** in the toolbar to select every pixel of that color) |
+| `Q` | **Lasso**: drag a freehand loop to select the pixels inside it |
+| `Shift` / `Ctrl` + select | With Select, Magic Wand or Lasso: add to / subtract from the current selection |
 
 ### Animation Timeline & Export
 

@@ -59,7 +59,7 @@ impl CanvasDocument {
     /// and layer. With tilemap layers the rectangle must start on the tile grid
     /// so cells stay whole. Returns the rectangle actually kept.
     pub fn crop(&mut self, x: i32, y: i32, w: u32, h: u32) -> Result<Selection, String> {
-        let r = Selection { x, y, w, h }
+        let r = Selection::rect(x, y, w, h)
             .clamped(self.width, self.height)
             .ok_or("The crop area is outside the canvas")?;
         if r == Selection::all(self) {
@@ -133,7 +133,7 @@ impl CanvasDocument {
         let mut b = self.content_bounds().ok_or("The sprite is empty: nothing to trim")?;
         if let Some((tw, th)) = self.tile_grid_step() {
             let (sx, sy) = (b.x - b.x % tw as i32, b.y - b.y % th as i32);
-            b = Selection { x: sx, y: sy, w: b.w + (b.x - sx) as u32, h: b.h + (b.y - sy) as u32 };
+            b = Selection::rect(sx, sy, b.w + (b.x - sx) as u32, b.h + (b.y - sy) as u32);
         }
         if b == Selection::all(self) {
             return Err("No transparent border to trim".to_string());
@@ -211,7 +211,7 @@ impl StudioState {
 
     /// Crop to the marquee selection.
     pub fn apply_crop_to_selection(&mut self) -> Result<Selection, String> {
-        let s = self.selection.ok_or("Select an area to crop to first")?;
+        let s = self.selection.clone().ok_or("Select an area to crop to first")?;
         self.apply_crop(s.x, s.y, s.w, s.h)
     }
 
@@ -301,9 +301,9 @@ mod tests {
         d.manage_layer("create", "B").unwrap();
         d.manage_layer("hide", "B").unwrap();
         d.set_pixel(6, 5, BLUE);
-        assert_eq!(d.content_bounds(), Some(Selection { x: 2, y: 3, w: 5, h: 3 }));
+        assert_eq!(d.content_bounds(), Some(Selection::rect(2, 3, 5, 3)));
         let r = d.autocrop().unwrap();
-        assert_eq!(r, Selection { x: 2, y: 3, w: 5, h: 3 });
+        assert_eq!(r, Selection::rect(2, 3, 5, 3));
         assert_eq!((d.width, d.height), (5, 3));
         assert_eq!(d.frames[0].layers[0].pixels[0], RED);
         assert_eq!(d.frames[1].layers[1].pixels[4 + 2 * 5], BLUE);
@@ -326,7 +326,7 @@ mod tests {
             opacity: 255,
             visible: true,
         });
-        s.selection = Some(Selection { x: 2, y: 3, w: 4, h: 4 });
+        s.selection = Some(Selection::rect(2, 3, 4, 4));
         s.apply_crop_to_selection().unwrap();
         assert_eq!((s.doc.width, s.doc.height), (4, 4));
         assert_eq!(s.reference.as_ref().map(|r| (r.x, r.y)), Some((2, 1)));

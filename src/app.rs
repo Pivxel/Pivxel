@@ -293,7 +293,7 @@ impl PivxelApp {
                 g.doc.fill_rect(8, 12, 9, 2, RgbaColor::rgb(20, 20, 40));
                 g.doc.set_layer_opacity(1, 128).unwrap();
                 g.doc.manage_layer("lock", "Shadow").unwrap();
-                g.selection = Some(crate::canvas::Selection { x: 7, y: 3, w: 11, h: 12 });
+                g.selection = Some(crate::canvas::Selection::rect(7, 3, 11, 12));
                 g.revision += 1;
                 drop(g);
                 self.viewport.onion_skin = true;
@@ -452,7 +452,7 @@ impl PivxelApp {
                 let (layers, i) = (&g.doc.frames[0].layers, g.doc.active_layer);
                 i > 0 && layers[i].tiles.is_none() && layers[i - 1].tiles.is_none() && !layers[i - 1].locked
             },
-            crop_off_tile_grid: match (g.doc.tile_grid_step(), g.selection.and_then(|s| s.clamped(g.doc.width, g.doc.height))) {
+            crop_off_tile_grid: match (g.doc.tile_grid_step(), g.selection.as_ref().and_then(|s| s.clamped(g.doc.width, g.doc.height))) {
                 (Some((tw, th)), Some(s)) => s.x as u32 % tw != 0 || s.y as u32 % th != 0,
                 _ => false,
             },
@@ -823,7 +823,7 @@ impl PivxelApp {
                 use crate::canvas::Transform;
                 self.tool_ctrl.abort_stroke();
                 let mut g = state.lock().expect("studio state lock");
-                let (w, h) = g.selection.map_or((g.doc.width, g.doc.height), |s| (s.w, s.h));
+                let (w, h) = g.selection.as_ref().map_or((g.doc.width, g.doc.height), |s| (s.w, s.h));
                 let op = match action {
                     TfCw => Transform::Rotate90Cw,
                     TfCcw => Transform::Rotate90Ccw,
@@ -841,7 +841,7 @@ impl PivxelApp {
             }
             TfCustom => {
                 let g = state.lock().expect("studio state lock");
-                let (w, h) = g.selection.map_or((g.doc.width, g.doc.height), |s| (s.w, s.h));
+                let (w, h) = g.selection.as_ref().map_or((g.doc.width, g.doc.height), |s| (s.w, s.h));
                 drop(g);
                 self.focused_input = None;
                 self.transform_modal.open_for(w, h);
@@ -1002,6 +1002,8 @@ impl PivxelApp {
                         'm' => Some(ToolKind::Select),
                         'v' => Some(ToolKind::Move),
                         'd' => Some(ToolKind::Shade),
+                        'w' => Some(ToolKind::MagicWand),
+                        'q' => Some(ToolKind::Lasso),
                         _ => None,
                     };
                     if let Some(tool) = next_tool {
