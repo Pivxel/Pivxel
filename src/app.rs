@@ -130,6 +130,7 @@ pub struct PivxelApp {
     pub tilemap_modal: crate::ui::tilemap_ui::TilemapModalState,
     pub transform_modal: crate::ui::transform_modal::TransformModalState,
     pub tag_modal: crate::ui::tag_modal::TagModalState,
+    pub replace_color_modal: crate::ui::replace_color_modal::ReplaceColorModalState,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
     tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
     pub mcp_status: McpStatus,
@@ -214,6 +215,7 @@ impl PivxelApp {
             tilemap_modal: Default::default(),
             transform_modal: Default::default(),
             tag_modal: Default::default(),
+            replace_color_modal: Default::default(),
             tile_dialogs: Default::default(),
             tileset_panel: Default::default(),
             mcp_status,
@@ -446,6 +448,14 @@ impl PivxelApp {
             mirror_y: g.mirror_y,
             iso: g.iso,
             iso_tile_w: g.iso_tile_w,
+            can_merge_down: {
+                let (layers, i) = (&g.doc.frames[0].layers, g.doc.active_layer);
+                i > 0 && layers[i].tiles.is_none() && layers[i - 1].tiles.is_none() && !layers[i - 1].locked
+            },
+            crop_off_tile_grid: match (g.doc.tile_grid_step(), g.selection.and_then(|s| s.clamped(g.doc.width, g.doc.height))) {
+                (Some((tw, th)), Some(s)) => s.x as u32 % tw != 0 || s.y as u32 % th != 0,
+                _ => false,
+            },
         }
     }
 
@@ -859,11 +869,41 @@ impl PivxelApp {
                 // Picking a tile size implies you want to see the grid.
                 g.iso = true;
             }
+            MergeDown | Flatten | CropToSelection | Autocrop | ReverseFrames => {
+                self.tool_ctrl.abort_stroke();
+                let range = self.tag_modal.range_anchor;
+                let mut g = state.lock().expect("studio state lock");
+                let crop_msg = |r: crate::canvas::Selection| format!("Cropped to {}x{} (from {},{})", r.w, r.h, r.x, r.y);
+                let result = match action {
+                    MergeDown => g.apply_merge_layer_down(),
+                    Flatten => g.apply_flatten(),
+                    CropToSelection => g.apply_crop_to_selection().map(crop_msg),
+                    Autocrop => g.apply_autocrop().map(crop_msg),
+                    _ => {
+                        // Shift+clicked range in the timeline, else every frame.
+                        let active = g.doc.active_frame;
+                        let (from, to) = match range {
+                            Some(a) if a != active => (a.min(active), a.max(active)),
+                            _ => (0, g.doc.frames.len() - 1),
+                        };
+                        g.apply_reverse_frames(from, to).map(|_| format!("Reversed frames F{}-F{}", from + 1, to + 1))
+                    }
+                };
+                drop(g);
+                self.set_notice(result);
+            }
+            ReplaceColor => {
+                let g = state.lock().expect("studio state lock");
+                let (from, to) = (g.primary_color, g.secondary_color);
+                drop(g);
+                self.focused_input = None;
+                self.replace_color_modal.open_with(from, to);
+            }
         }
     }
 
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -876,6 +916,7 @@ impl PivxelApp {
                     self.transform_modal.open = false;
                     self.tag_modal.open = false;
                     self.tag_modal.range_anchor = None;
+                    self.replace_color_modal.open = false;
                 }
             }
             return;
@@ -1077,7 +1118,8 @@ impl PivxelApp {
             || self.tile_dialogs.any_open()
             || self.tilemap_modal.open
             || self.transform_modal.open
-            || self.tag_modal.open;
+            || self.tag_modal.open
+            || self.replace_color_modal.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -1247,6 +1289,7 @@ impl PivxelApp {
                 show_export_modal(&mut ui, &self.shared_state, &mut self.export_modal);
                 crate::ui::transform_modal::show_transform_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.transform_modal);
                 crate::ui::tag_modal::show_tag_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tag_modal);
+                crate::ui::replace_color_modal::show_replace_color_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.replace_color_modal);
                 if let Some(p) = crate::ui::preferences::show_preferences_modal(&mut ui, &mut self.prefs_modal) {
                     saved_prefs = Some(p);
                 }
@@ -1316,6 +1359,9 @@ impl PivxelApp {
             self.focused_input = None;
         }
         if !self.prefs_modal.open && self.focused_input == Some("pref_port") {
+            self.focused_input = None;
+        }
+        if !self.replace_color_modal.open && self.focused_input.is_some_and(crate::ui::replace_color_modal::ReplaceColorModalState::owns_input) {
             self.focused_input = None;
         }
         if self.export_modal.mode != ExportMode::SpriteSheet

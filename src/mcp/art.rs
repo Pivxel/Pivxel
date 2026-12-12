@@ -141,10 +141,12 @@ pub(super) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "replace_color",
-            "description": "Swap every pixel of one exact color for another on the active layer (optionally across all frames). Use for recolors and palette swaps.",
+            "description": "Swap every pixel of one color for another on the active layer (optionally every layer and/or every frame). Use for recolors and palette swaps.",
             "inputSchema": { "type": "object", "properties": {
                 "from": hex, "to": hex,
-                "all_frames": { "type": "boolean", "default": false }
+                "all_frames": { "type": "boolean", "default": false },
+                "all_layers": { "type": "boolean", "default": false, "description": "Every layer (locked and tilemap layers are skipped)" },
+                "tolerance": { "type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "Largest per-channel RGBA difference that still matches 'from' (0 = exact)" }
             }, "required": ["from", "to"] }
         }),
         json!({
@@ -640,7 +642,9 @@ fn replace_color(args: &Map<String, Value>, state: &SharedStudioState) -> ToolRe
     let from = match color(args, "from")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
     let to = match color(args, "to")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
     let all = opt_bool(args, "all_frames", false)?;
-    edit(state, "replace_color", json!({}), |doc| Ok(draw::replace_color(doc, from, to, all)))
+    let all_layers = opt_bool(args, "all_layers", false)?;
+    let tolerance = match args.get("tolerance") { None | Some(Value::Null) => 0, Some(_) => req_non_negative_u32(args, "tolerance")?.min(255) as u8 };
+    edit(state, "replace_color", json!({}), |doc| Ok(draw::replace_color_scoped(doc, from, to, tolerance, all_layers, all)))
 }
 
 fn color_ramp(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {

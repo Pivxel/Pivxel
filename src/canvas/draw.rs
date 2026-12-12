@@ -214,19 +214,54 @@ pub fn outline(doc: &mut CanvasDocument, c: RgbaColor, outside: bool, diagonal: 
 /// Recolor every pixel exactly matching `from`. `all_frames` applies to the
 /// same layer in every frame.
 pub fn replace_color(doc: &mut CanvasDocument, from: RgbaColor, to: RgbaColor, all_frames: bool) -> u32 {
+    replace_color_scoped(doc, from, to, 0, false, all_frames)
+}
+
+/// Does `p` count as `from` within `tolerance` (largest per-channel RGBA
+/// difference)? Fully transparent pixels all match each other.
+pub fn color_matches(p: RgbaColor, from: RgbaColor, tolerance: u8) -> bool {
+    if p.a == 0 && from.a == 0 {
+        return true;
+    }
+    let d = |a: u8, b: u8| a.abs_diff(b);
+    d(p.r, from.r).max(d(p.g, from.g)).max(d(p.b, from.b)).max(d(p.a, from.a)) <= tolerance
+}
+
+/// Recolor pixels matching `from` (within `tolerance`) to `to`, on the active
+/// layer or every layer, in the active frame or every frame. Tilemap layers
+/// are skipped (their pixels come from tiles), and so are locked layers when
+/// `all_layers` is set. Returns how many pixels changed.
+pub fn replace_color_scoped(
+    doc: &mut CanvasDocument,
+    from: RgbaColor,
+    to: RgbaColor,
+    tolerance: u8,
+    all_layers: bool,
+    all_frames: bool,
+) -> u32 {
     let to = doc.constrain(to);
-    let layer = doc.active_layer;
     let frames: Vec<usize> = if all_frames {
         (0..doc.frames.len()).collect()
     } else {
         vec![doc.active_frame]
     };
+    let layers: Vec<usize> = if all_layers {
+        (0..doc.frames[0].layers.len()).filter(|&l| !doc.frames[0].layers[l].locked).collect()
+    } else {
+        vec![doc.active_layer]
+    };
     let mut n = 0;
     for f in frames {
-        for p in doc.frames[f].layers[layer].pixels.iter_mut() {
-            if *p == from && from != to {
-                *p = to;
-                n += 1;
+        for &l in &layers {
+            let layer = &mut doc.frames[f].layers[l];
+            if layer.tiles.is_some() {
+                continue;
+            }
+            for p in layer.pixels.iter_mut() {
+                if *p != to && color_matches(*p, from, tolerance) {
+                    *p = to;
+                    n += 1;
+                }
             }
         }
     }
@@ -469,6 +504,26 @@ mod tests {
         d.set_pixel(2, 2, r);
         assert_eq!(outline(&mut d, RgbaColor::BLACK, true, false), 4);
         assert_eq!(replace_color(&mut d, RgbaColor::BLACK, r, false), 4);
+    }
+
+    #[test]
+    fn replace_with_tolerance_and_scope() {
+        let mut d = doc(2, 1);
+        let (a, near, b) = (RgbaColor::rgb(100, 100, 100), RgbaColor::rgb(104, 98, 100), RgbaColor::rgb(0, 200, 0));
+        d.set_pixel(0, 0, a);
+        d.set_pixel(1, 0, near);
+        d.manage_layer("create", "Top").unwrap();
+        d.set_pixel(0, 0, a);
+        d.manage_layer("create", "Locked").unwrap();
+        d.set_pixel(0, 0, a);
+        d.manage_layer("lock", "Locked").unwrap();
+        d.duplicate_frame();
+        // Exact, active layer and frame only.
+        assert_eq!(replace_color_scoped(&mut d, a, b, 0, false, false), 1);
+        // Tolerance 4 reaches the near color; locked layers are left alone.
+        assert_eq!(replace_color_scoped(&mut d, a, b, 4, true, true), 6);
+        assert_eq!(d.frames[0].layers[0].pixels, vec![b, b]);
+        assert_eq!(d.frames[0].layers[2].pixels[0], a);
     }
 
     #[test]

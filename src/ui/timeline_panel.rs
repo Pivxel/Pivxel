@@ -275,7 +275,7 @@ pub fn show_timeline_panel(
         let in_range = tag_ui.range_anchor.is_some() && (sel_from..=sel_to).contains(&idx);
         let (ms, custom) = durations[idx];
         let tip = format!(
-            "F{}: {} ms{}\nShift+click: pick a range to tag",
+            "F{}: {} ms{}\nShift+click: pick a range to tag or reverse",
             idx + 1,
             ms,
             if custom { " (own timing)" } else { "" }
