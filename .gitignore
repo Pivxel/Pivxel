@@ -2,3 +2,7 @@
 *.pdb
 .DS_Store
 Thumbs.db
+
+# Claude Code: agent worktrees and personal settings
+.claude/worktrees/
+.claude/settings.local.json

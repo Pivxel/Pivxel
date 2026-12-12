@@ -1,6 +1,10 @@
 mod anim;
 mod art;
 mod tiles;
+mod sprite_ops;
+mod select;
+mod sheets;
+mod render;
 pub mod bridge;
 pub mod handlers;
 pub mod protocol;

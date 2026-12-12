@@ -94,6 +94,9 @@ enum Cmd {
         /// Hide the pixel grid
         #[arg(long)]
         no_grid: bool,
+        /// Repeat the sprite to check seams: off, both, x, y
+        #[arg(long, default_value = "off")]
+        tiled: String,
     },
     /// Call any Pivxel MCP tool on a file, then save it if it changed
     Run {
@@ -112,6 +115,32 @@ enum Cmd {
     },
     /// List every tool `run` accepts
     Tools,
+    /// Make a sprite from a sprite-sheet PNG: one frame per grid cell, or the
+    /// frames, durations and tags of an Aseprite/TexturePacker JSON beside it
+    Import {
+        /// The sheet PNG
+        sheet: PathBuf,
+        /// Where to save the sprite (.pivxel)
+        out: PathBuf,
+        /// Cell size, WxH (e.g. 16x16)
+        #[arg(long)]
+        cell: Option<String>,
+        /// Columns x rows instead of a cell size (e.g. 8x2)
+        #[arg(long, conflicts_with = "cell")]
+        grid: Option<String>,
+        /// Top-left of the first cell, x,y
+        #[arg(long, default_value = "0,0")]
+        offset: String,
+        /// Gap between cells, x,y
+        #[arg(long, default_value = "0,0")]
+        padding: String,
+        /// Sheet JSON: auto (name.json beside the PNG), none, or a path
+        #[arg(long, default_value = "auto")]
+        json: String,
+        /// Keep fully transparent cells
+        #[arg(long)]
+        keep_empty: bool,
+    },
 }
 
 const YELLOW: Style = AnsiColor::BrightYellow.on_default().bold();
@@ -184,7 +213,7 @@ fn run(cmd: Cmd) -> Result<(), String> {
             }
             Ok(())
         }
-        Cmd::Preview { file, out, all, frame, tag, onion, scale, no_grid } => {
+        Cmd::Preview { file, out, all, frame, tag, onion, scale, no_grid, tiled } => {
             let doc = open_any(&file)?;
             let frames = if let Some(t) = tag {
                 doc.tag(&t)?.range()
@@ -205,6 +234,8 @@ fn run(cmd: Cmd) -> Result<(), String> {
                 "both" => OnionMode::Both,
                 o => return Err(format!("Unknown --onion '{}' (off, prev, next, both)", o)),
             };
+            let tiled = pivxel::canvas::TiledMode::parse(&tiled)
+                .ok_or_else(|| format!("Unknown --tiled '{}' (off, both, x, y)", tiled))?;
             let mut st = StudioState::new();
             st.doc = doc;
             let p = render_preview(
@@ -219,6 +250,7 @@ fn run(cmd: Cmd) -> Result<(), String> {
                     columns: 4,
                     layer: None,
                     onion,
+                    tiled,
                 },
             )?;
             write_file(&out, &p.png)?;
@@ -236,7 +268,58 @@ fn run(cmd: Cmd) -> Result<(), String> {
             }
             Ok(())
         }
+        Cmd::Import { sheet, out, cell, grid, offset, padding, json, keep_empty } => {
+            import_sheet(&sheet, &out, cell.as_deref(), grid.as_deref(), &offset, &padding, &json, keep_empty)
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn import_sheet(
+    sheet: &Path,
+    out: &Path,
+    cell: Option<&str>,
+    grid: Option<&str>,
+    offset: &str,
+    padding: &str,
+    json: &str,
+    keep_empty: bool,
+) -> Result<(), String> {
+    use pivxel::sheet_import::{build_document, find_sheet_json, parse_pair, parse_sheet_json, GridSpec, SheetImage};
+    if !is_project_path(out) {
+        return Err("The output is a project; give it a .pivxel name".into());
+    }
+    let img = SheetImage::load(sheet)?;
+    let pair = |s: &str, what: &str| parse_pair(s).ok_or_else(|| format!("--{} must look like 16,16 or 16x16, got '{}'", what, s));
+    let json_layout = match json {
+        "none" => None,
+        "auto" if cell.is_some() || grid.is_some() => None,
+        "auto" => find_sheet_json(sheet),
+        p => Some((PathBuf::from(p), parse_sheet_json(&std::fs::read_to_string(p).map_err(|e| format!("Can't read {}: {}", p, e))?)?)),
+    };
+    let (layout, source) = match json_layout {
+        Some((p, l)) => (l, format!("frames from {}", p.display())),
+        None => {
+            let (off, pad) = (pair(offset, "offset")?, pair(padding, "padding")?);
+            let spec = match (cell, grid) {
+                (Some(c), _) => {
+                    let (w, h) = pair(c, "cell")?;
+                    GridSpec { frame_w: w, frame_h: h, offset_x: off.0, offset_y: off.1, pad_x: pad.0, pad_y: pad.1 }
+                }
+                (None, Some(g)) => {
+                    let (c, r) = pair(g, "grid")?;
+                    GridSpec::from_cells(img.width, img.height, c, r, off, pad)
+                        .ok_or_else(|| format!("A {}x{} grid doesn't fit the {}x{} image", c, r, img.width, img.height))?
+                }
+                (None, None) => return Err("Give --cell WxH or --grid COLSxROWS (no sheet JSON found beside the PNG)".into()),
+            };
+            (spec.layout(img.width, img.height), format!("{}x{} cells", spec.frame_w, spec.frame_h))
+        }
+    };
+    let (doc, report) = build_document(&img, &layout, !keep_empty)?;
+    save_project(&doc, out)?;
+    done(out, &format!("{}, {}", report.summary(), source));
+    Ok(())
 }
 
 fn done(path: &Path, what: &str) {
@@ -422,5 +505,7 @@ mod tests {
         Cli::try_parse_from(["pivxel-cli", "export", "f.pivxel", "--sheet", "s.png", "--json", "--tag", "walk"]).unwrap();
         assert!(Cli::try_parse_from(["pivxel-cli", "export", "f.pivxel", "--json"]).is_err());
         Cli::try_parse_from(["pivxel-cli", "run", "f.pivxel", "set_tag", "{\"name\":\"a\",\"from\":0,\"to\":1}"]).unwrap();
+        Cli::try_parse_from(["pivxel-cli", "import", "s.png", "s.pivxel", "--cell", "16x16", "--padding", "1"]).unwrap();
+        assert!(Cli::try_parse_from(["pivxel-cli", "import", "s.png", "s.pivxel", "--cell", "16x16", "--grid", "4x1"]).is_err());
     }
 }

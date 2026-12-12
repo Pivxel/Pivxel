@@ -47,7 +47,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Selection & Move**: Marquee select (`M`), Move (`V`) with drag or arrow-key nudges (`Shift` = 8 px), cut / copy / paste / delete (`Ctrl+X / C / V`, `Del`), select all / deselect (`Ctrl+A / D`, `Esc`). Drawing tools stay inside the selection.
 - **Layers & Multi-Frame Animation**: Synchronized layer stack across frames (create, select, show/hide/toggle visibility, delete) plus a multi-frame timeline with add/duplicate/delete frame, `1–24` FPS playback preview, and Porter-Duff `source-over` alpha compositing.
 - **Animation Tags & Frame Timing**: Name frame ranges (`idle`, `walk`) as tags with forward, reverse or ping-pong playback. Shift+click frames in the timeline and press **Tag**, or click a tag bar to rename or delete it. Frames can hold longer than the FPS, and GIFs and sprite sheets can be exported per tag.
-- **Aseprite Import**: Open `.aseprite` / `.ase` files directly (File > Open, `load_project`, or `pivxel-cli`). Layers, frames, frame durations, tags and the palette come across. Group nesting, blend modes and tilemap layers are reported as not imported.
+- **Aseprite Import**: Open `.aseprite` / `.ase` files directly (File > Open, `load_project`, or `pivxel-cli`). Layers, frames, frame durations, tags and the palette come across. Layer blend modes come across too (Hue, Saturation, Color, Luminosity and Divide become Normal). Group nesting and tilemap layers are reported as not imported.
 - **Onion Skinning, Layer Opacity & Locks**: See the previous (red) and next (blue) frames while animating, set per-layer opacity, and lock layers so stray strokes can't touch them.
 - **Built-in MCP Server & Live Bridge**: Exposes Streamable HTTP (`POST /mcp`), legacy HTTP+SSE (`GET /sse` + `POST /message`), stdio (`--mcp-stdio`), and a lightweight stdio-to-HTTP bridge (`--mcp-bridge`) so AI clients attach to your open Pivxel GUI window without spawning duplicate windows. Claude can control frames, FPS, undo/redo, inspection, and PNG export directly.
 - **Animated GIF Export**: Looping GIFs of every frame with exact colors (no dithering or smearing for sprites up to 255 colors), transparency, and timing taken from the animation FPS.
@@ -64,6 +64,13 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Symmetry Drawing**: Turn on `MX` (`H`) and/or `MY` (`J`) in the toolbar and Pencil, Eraser, Shade, Line, Rectangle and Ellipse strokes are mirrored across the canvas center, with a dashed guide showing the axes. It is off on tilemap layers.
 - **Rotate & Scale Selections**: The Transform menu rotates 90° / 180°, flips, doubles or halves the selection (or the whole layer when nothing is selected), and Rotate / Scale… takes any angle or exact size. Free rotation is RotSprite-style (Scale2x, nearest-neighbor rotate, shrink), so edges stay crisp and no new colors appear.
 - **Palette Import & Export**: Load and save palettes as GIMP / Aseprite `.gpl`, JASC `.pal` or plain `.hex` (what Lospec downloads) from the palette panel or the Sprite menu.
+- **Merge, Flatten, Crop & Reverse**: Layer > Merge Down and Flatten keep the look of the layers (opacity baked in, hidden layers left out). Sprite > Crop to Selection and Autocrop trim every frame and layer and keep the reference image, tilemaps and tags in place. Frame > Reverse Frames flips the Shift+clicked range (or every frame), with tags and frame timings following their frames.
+- **Replace Color**: Sprite > Replace Color… swaps one color for another (starting from the primary and secondary colors) with a tolerance, on the active layer or all layers, in the active frame or all frames, as one undo step.
+- **Magic Wand, Lasso & Shaped Selections**: Selections can be any shape. Magic Wand (`W`) picks connected pixels of one color, or every pixel of that color; Lasso (`Q`) selects inside a freehand loop. `Shift` adds and `Ctrl` subtracts with any selection tool. Move, cut / copy, delete, the Transform menu and drawing tools all follow the shape, and the `select` MCP tool does the same for Claude.
+- **Sprite Sheet Import**: File > Import Sprite Sheet… cuts a PNG into frames by cell size or columns × rows, with offset and padding, a live frame count, and an option to skip empty cells. If an Aseprite or TexturePacker JSON (array or hash, like Pivxel's own sheet export) sits next to the PNG, its frame rects, durations and tags are used instead. Also `pivxel-cli import` and the `import_sprite_sheet` MCP tool.
+- **Gradient Tool** (`Shift+G`): Drag a line to fill the selection, or the same-color area under the start point when nothing is selected, from the primary to the secondary color. **Dither** (default) mixes only the two colors in an ordered 4×4 Bayer pattern, **Steps** bands through the palette colors between them (or a few blended bands if they aren't both in the palette), **Smooth** blends RGBA. Linear or radial, live preview, `Shift` snaps to 45°, respects layer locks and alpha lock, one undo step. Symmetry doesn't apply to gradients.
+- **Layer Blend Modes**: Normal, Multiply, Screen, Overlay, Darken, Lighten, Color Dodge, Color Burn, Hard Light, Soft Light, Difference, Exclusion, Addition and Subtract (W3C formulas). Click the mode button next to the layer opacity slider to cycle (right-click goes back). Used on the canvas, in previews and in every export, and saved in `.pivxel` projects.
+- **Tiled Mode**: View > Tiled Mode shows the canvas repeated 3x3 (Both), 3x1 (X only) or 1x3 (Y only) to check that textures tile seamlessly. Pencil, Eraser, Shade, Bucket and Eyedropper work on any copy and wrap around the edges. Copies are dimmed (View > Dim Tiled Copies to turn off).
 
 ---
 
@@ -108,6 +115,7 @@ pivxel-cli run frog.pivxel set_tag '{"name":"walk","from":2,"to":5,"direction":"
 pivxel-cli export frog.pivxel --tag walk --sheet out/frog_walk.png --json --gif out/frog_walk.gif --scale 2
 pivxel-cli preview frog.pivxel --tag walk --onion prev -o check.png
 pivxel-cli tools
+pivxel-cli import hero_sheet.png hero.pivxel --cell 16x16 --padding 1
 ```
 
 `run` calls any MCP tool by name on the file and saves it if the tool changed it (`--out` to save elsewhere, `--image-out` to keep an image the tool returns).
@@ -163,7 +171,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 62 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -181,14 +189,14 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `export_sprite_sheet` | `path` *(string, required)*, `scale`, `columns`, `tag`, `json` *(optional)* | Export all frames, or one tag's, as a lossless sprite-sheet PNG. `json: true` also writes `<name>.json` (frame rects, durations, tags) in Aseprite's array format, which most engine importers read. |
 | `save_project` / `load_project` | `path` *(string, required)* | Save or restore an editable JSON project containing layers, frames, palette, and FPS. |
 | `get_canvas_state` | `include_pixels`, `frame_index`, `include_layer_pixels` *(optional)* | Returns dimensions, frames, FPS, revision, layers, palette, and composited pixel data. A non-active frame can be inspected without changing selection; optional sparse per-layer pixels are available for debugging and iterative edits. |
-| `preview` | `frames` (`active`/`all`), `frame_index`, `scale`, `grid`, `rulers`, `reference` (`auto`/`off`/`under`/`side`), `background`, `layer`, `columns`, `tag`, `onion` (`off`/`prev`/`next`/`both`) *(all optional)* | Returns a PNG **image** of the canvas scaled up with a pixel grid (bold every 8 px) and x/y coordinate rulers, so the AI can see its work. Can show all frames (or one tag's) side by side, ghost the previous frame (red) and next frame (blue) under each one to check motion, and show the reference image underneath or next to it. |
+| `preview` | `frames` (`active`/`all`), `frame_index`, `scale`, `grid`, `rulers`, `reference` (`auto`/`off`/`under`/`side`), `background`, `layer`, `columns`, `tag`, `onion` (`off`/`prev`/`next`/`both`), `tiled` (`off`/`both`/`x`/`y`) *(all optional)* | Returns a PNG **image** of the canvas scaled up with a pixel grid (bold every 8 px) and x/y coordinate rulers, so the AI can see its work. Can show all frames (or one tag's) side by side, ghost the previous frame (red) and next frame (blue) under each one to check motion, and show the reference image underneath or next to it. |
 | `load_reference` / `set_reference` / `clear_reference` | `path`, `x`, `y`, `opacity` (0..1), `visible` | Locked reference PNG drawn under the canvas in the GUI and in previews; never exported or edited. Loading returns the colors it uses. |
 | `import_image` | `path` *(required)*, `x`, `y`, `layer`, `fit_canvas` | Paste a PNG onto a layer to edit it (e.g. make a variant of an existing sprite). |
 | `draw_map` | `rows` *(array of strings)*, `legend` *({char: hex})*, `x`, `y` | Paint a block from text, one character per pixel; `.`/space leave pixels untouched. |
 | `draw_line` / `draw_rect` / `draw_ellipse` | points or box + `hex`, `filled`, `closed` | Clean 1px lines, polylines, rectangles and symmetric ellipses. |
 | `mirror` / `flip_layer` / `shift_layer` | `axis`, `reverse`, `center` / `axis` / `dx`, `dy`, `wrap` | Symmetry, flips and moving layer content. |
 | `outline` | `hex`, `outside`, `diagonal` | 1px outline around every shape on the active layer. |
-| `replace_color` | `from`, `to`, `all_frames` | Exact color swap (recolors, palette swaps). |
+| `replace_color` | `from`, `to`, `all_frames`, `all_layers`, `tolerance` *(0..255)* | Color swap (recolors, palette swaps), exact or within a tolerance. |
 | `color_ramp` | `hex`, `steps`, `hue_shift`, `contrast`, `add_to_palette` | Hue-shifted shading ramp, dark to light. |
 | `shade` | `light` (`top-left`, `top`, ... `bottom-right`), `width` (1..8), `highlight`, `only`, `skip`, `add_to_palette` | Shades flat color areas from a light direction: a hue-shifted darker band on the far side and an optional highlight on the lit edge. Reuses close palette colors; skips very dark outline colors. One undo step. |
 | `export_gif` | `path` *(required)*, `scale` *(1..8)*, `tag` | Looping animated GIF of all frames or one tag (in its direction) with exact colors (up to 255) and 1-bit transparency; each frame keeps its own duration, else 1/FPS. |
@@ -199,6 +207,14 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `transform` | `op` *(rotate_cw, rotate_ccw, rotate_180, flip_x, flip_y, rotate, scale)*, `angle`, `width`, `height`, `x`, `y`, `w`, `h` | Rotate, flip or scale the selection (or the whole active layer) as one undo step. `rotate` takes any angle with RotSprite-style crisp edges; `scale` is nearest-neighbor to an exact size. x, y, w, h select the region first. |
 | `load_palette` | `path` *(required)* | Replace the palette from a `.gpl`, JASC `.pal` or `.hex` file. |
 | `save_palette` | `path` *(required)*, `format` *(gpl, pal, hex; default from extension)* | Write the palette to a file. |
+| `merge_down` / `flatten` | `layer` *(merge_down, optional)* | Merge the active layer into the one below, or all visible layers into one, in every frame. Opacity is baked in and hidden layers add nothing. Tilemap layers can't be merged down; flatten turns them into pixels. |
+| `crop` / `autocrop` | `x`, `y`, `w`, `h` *(crop, optional: default is the selection)* | Crop every frame and layer to a rectangle, or trim the transparent border shared by all frames and layers. The reference image moves along; with tilemap layers the crop starts on the tile grid. |
+| `reverse_frames` | `from`, `to` or `tag` *(optional: default all frames)* | Reverse a run of frames. Durations stay with their frames; tags inside the range are mirrored. |
+| `select` | `mode` *(rect, magic_wand, by_color, polygon, all, none)*, `op` *(replace, add, subtract)*, `x`, `y`, `w`, `h`, `contiguous`, `color`, `points` | Set the selection: a rectangle, a magic-wand pick (connected or all pixels of a color), a color, or a polygon (`points` as `[[x, y], ...]`; pixels whose centers are inside). Returns bounds and pixel count. |
+| `import_sprite_sheet` | `path` *(required)*, `frame_width`, `frame_height` or `columns`, `rows`, `offset_x`, `offset_y`, `padding_x`, `padding_y`, `json` *(auto, none or a path)*, `skip_empty` *(default true)* | Replace the sprite with frames cut from a sheet PNG, as one undo step. Uses the frame rects, durations and tags of an Aseprite / TexturePacker JSON beside the PNG when there is one. |
+| `gradient_fill` | `x0`, `y0`, `x1`, `y1` *(required)*, `colors` *([from, to])*, `mode` *(dither, palette_steps, smooth)*, `shape` *(linear, radial)*, `x`, `y`, `w`, `h`, `region` *(contiguous, layer)*, `alpha_lock` | Gradient over a rect, the whole layer, or the same-color area under `(x0, y0)`. `dither` (default) adds no new colors. One undo step. |
+| `set_layer_blend` | `mode` *(required: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light, difference, exclusion, addition, subtract)*, `name` *(default: active layer)* | Set a layer's blend mode on all frames (one undo step). `get_canvas_state` lists each layer's `blend_mode`. |
+| `set_tiled_mode` | `mode` *(required: off, both, x, y)*, `dim_copies` | Turn the editor's tiled view on or off. To check seams yourself, call `preview` with `tiled` (`both`/`x`/`y`), which repeats each frame 3x3, 3x1 or 1x3. |
 
 ---
 
@@ -214,12 +230,16 @@ Pivxel exposes 46 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `G` | **Bucket Fill** tool (4-connected flood fill) |
 | `D` | **Shade** brush (steps each pixel one shade darker along the palette, `Shift` lightens) |
 | `X` / `Y` / `R` | On a tilemap layer: flip the brush tile horizontally / vertically, rotate it 90° |
+| `Shift+G` | **Gradient** tool (drag from start to end; Dither / Steps / Smooth, linear or radial in the toolbar) |
 | `Ctrl+,` | **Preferences** |
 | `Ctrl+Z` | **Undo** |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | **Redo** |
 | `Space` | Toggle animation **Play / Pause** (or hold + drag to pan the canvas) |
 | Middle / Right Mouse Drag | **Pan** canvas viewport |
 | Mouse Wheel | **Zoom** toward cursor |
+| `W` | **Magic Wand**: select the clicked color (connected pixels; toggle **All** in the toolbar to select every pixel of that color) |
+| `Q` | **Lasso**: drag a freehand loop to select the pixels inside it |
+| `Shift` / `Ctrl` + select | With Select, Magic Wand or Lasso: add to / subtract from the current selection |
 
 ### Animation Timeline & Export
 

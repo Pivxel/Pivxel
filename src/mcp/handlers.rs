@@ -49,6 +49,7 @@ struct LayerInfo {
     name: String,
     visible: bool,
     active: bool,
+    blend_mode: &'static str,
 }
 
 #[derive(Serialize)]
@@ -100,6 +101,10 @@ pub fn tool_definitions() -> Value {
         list.extend(super::art::definitions());
         list.extend(super::tiles::definitions());
         list.extend(super::anim::definitions());
+        list.extend(super::sprite_ops::definitions());
+        list.extend(super::select::definitions());
+        list.extend(super::sheets::definitions());
+        list.extend(super::render::definitions());
     }
     tools
 }
@@ -600,7 +605,11 @@ fn handle_tools_call(
         "save_project" => call_save_project(args, state),
         "load_project" => call_load_project(args, state),
         "get_canvas_state" => call_get_canvas_state(args, state),
-        other => match super::art::dispatch(other, args, state).or_else(|| super::tiles::dispatch(other, args, state)).or_else(|| super::anim::dispatch(other, args, state)) {
+        "merge_down" | "flatten" | "crop" | "autocrop" | "reverse_frames" => {
+            super::sprite_ops::dispatch(tool_name, args, state).expect("sprite_ops tool")
+        }
+        "select" => super::select::select(args, state),
+        other => match super::art::dispatch(other, args, state).or_else(|| super::tiles::dispatch(other, args, state)).or_else(|| super::anim::dispatch(other, args, state)).or_else(|| super::sheets::dispatch(other, args, state)).or_else(|| super::render::dispatch(other, args, state)) {
             Some(result) => result,
             None => Err((INVALID_PARAMS, format!("Unknown tool: {}", other))),
         },
@@ -1044,6 +1053,7 @@ fn call_get_canvas_state(
             name: l.name.clone(),
             visible: l.visible,
             active: index == doc.active_layer,
+            blend_mode: l.blend.id(),
         })
         .collect();
 
@@ -1236,7 +1246,7 @@ mod tests {
             Some(&cb),
         )
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 49);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 62);
     }
 
     #[test]

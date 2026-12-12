@@ -57,6 +57,18 @@ pub enum MenuAction {
     IsoTile8,
     IsoTile16,
     IsoTile32,
+    MergeDown,
+    Flatten,
+    CropToSelection,
+    Autocrop,
+    ReplaceColor,
+    ReverseFrames,
+    ImportSpriteSheet,
+    TiledOff,
+    TiledBoth,
+    TiledX,
+    TiledY,
+    ToggleTiledDim,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -81,6 +93,12 @@ pub struct MenuContext {
     pub mirror_y: bool,
     pub iso: bool,
     pub iso_tile_w: u32,
+    /// The active layer has a pixel layer below it that can take a merge.
+    pub can_merge_down: bool,
+    /// The sprite has tilemap layers and the selection doesn't start on their grid.
+    pub crop_off_tile_grid: bool,
+    pub tiled: crate::canvas::TiledMode,
+    pub tiled_dim: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,6 +134,7 @@ fn check(label: &'static str, shortcut: &'static str, action: MenuAction, enable
 }
 
 fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
+    use crate::canvas::TiledMode;
     use MenuAction::*;
     let e = c.editor;
     vec![
@@ -124,6 +143,7 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 item("New Sprite...", "Ctrl+N", NewSprite, true),
                 item("Open...", "Ctrl+O", Open, true),
+                item("Import Sprite Sheet...", "", ImportSpriteSheet, true),
                 Entry::Sep,
                 item("Save", "Ctrl+S", Save, e),
                 item("Save As...", "Ctrl+Shift+S", SaveAs, e),
@@ -160,6 +180,15 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 item("Load Palette...", "", LoadPalette, e),
                 item("Save Palette...", "", SavePalette, e),
+                Entry::Sep,
+                item(
+                    if c.crop_off_tile_grid { "Crop (selection off tile grid)" } else { "Crop to Selection" },
+                    "",
+                    CropToSelection,
+                    e && c.has_selection && !c.crop_off_tile_grid,
+                ),
+                item("Autocrop", "", Autocrop, e),
+                item("Replace Color...", "", ReplaceColor, e),
             ],
         ),
         (
@@ -174,6 +203,9 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Sep,
                 item("Flip Horizontal", "", FlipLayerH, e && !c.tile_layer),
                 item("Flip Vertical", "", FlipLayerV, e && !c.tile_layer),
+                Entry::Sep,
+                item("Merge Down", "", MergeDown, e && c.can_merge_down),
+                item("Flatten", "", Flatten, e && c.many_layers),
             ],
         ),
         (
@@ -201,6 +233,8 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 item("Delete Frame", "", DeleteFrame, e && c.many_frames),
                 Entry::Sep,
                 check("Play Animation", "Space", PlayPause, e, c.playing),
+                Entry::Sep,
+                item("Reverse Frames", "", ReverseFrames, e && c.many_frames),
             ],
         ),
         (
@@ -219,6 +253,12 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 item("Fit to Window", "", FitView, e),
                 Entry::Sep,
                 item("Toggle UI Scale", "", ToggleUiScale, true),
+                Entry::Sep,
+                check("Tiled Mode: Off", "", TiledOff, e, c.tiled == TiledMode::Off),
+                check("Tiled Mode: Both", "", TiledBoth, e, c.tiled == TiledMode::Both),
+                check("Tiled Mode: X Only", "", TiledX, e, c.tiled == TiledMode::X),
+                check("Tiled Mode: Y Only", "", TiledY, e, c.tiled == TiledMode::Y),
+                check("Dim Tiled Copies", "", ToggleTiledDim, e && c.tiled != TiledMode::Off, c.tiled_dim),
             ],
         ),
     ]

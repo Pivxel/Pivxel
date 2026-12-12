@@ -25,6 +25,10 @@ pub fn show_layers_panel(
             .collect();
         (info, guard.doc.active_layer)
     };
+    let active_blend = {
+        let guard = shared_state.lock().expect("studio state lock");
+        guard.doc.frames[guard.doc.active_frame].layers.get(active_layer).map(|l| l.blend)
+    };
 
     let th = ui.theme();
     ui.section_header(rect.x + 6, rect.y + 6, rect.w - 12, "LAYERS");
@@ -151,7 +155,8 @@ pub fn show_layers_panel(
     ui.buf.draw_text(rect.x + 6, op_y + 4, "Op", th.text);
     if let Some((_, _, _, opacity, _)) = layers.get(active_layer) {
         let mut pct = (*opacity as u32 * 100 + 127) / 255;
-        let slider_rect = Rect::new(rect.x + 20, op_y, rect.w - 50, 15);
+        let blend_w = 24;
+        let slider_rect = Rect::new(rect.x + 20, op_y, rect.w - 52 - blend_w, 15);
         let pressed = ui.input.left_pressed && ui.hovered(slider_rect);
         if pressed {
             // One undo step per drag.
@@ -166,6 +171,26 @@ pub fn show_layers_panel(
             guard.revision += 1;
         }
         ui.buf.draw_text(slider_rect.right() + 3, op_y + 4, &format!("{}%", pct), th.text_dim);
+
+        // Blend mode: click for the next mode, right-click for the previous one.
+        if let Some(mode) = active_blend {
+            let blend_rect = Rect::new(rect.right() - 5 - blend_w, op_y, blend_w, 15);
+            let tip = format!("Blend mode: {} (click: next, right-click: previous)", mode.label());
+            let next = if ui.button(blend_rect, mode.short(), None, !mode.is_normal(), true, Some(&tip)) {
+                Some(mode.cycle(false))
+            } else if ui.input.right_pressed && ui.hovered(blend_rect) {
+                Some(mode.cycle(true))
+            } else {
+                None
+            };
+            if let Some(next) = next {
+                tool_ctrl.abort_stroke();
+                let mut guard = shared_state.lock().expect("studio state lock");
+                if let Err(e) = guard.apply_set_layer_blend(active_layer, next) {
+                    *layer_error = Some(e);
+                }
+            }
+        }
     }
 
     let active_name = layers.get(active_layer).map(|(n, ..)| n.clone());

@@ -35,7 +35,8 @@ pub(super) fn definitions() -> Vec<Value> {
                 "background": { "type": "string", "description": "Hex backdrop instead of the transparency checkerboard" },
                 "layer": { "type": "string", "description": "Show only this layer instead of the composite" },
                 "onion": { "type": "string", "enum": ["off", "prev", "next", "both"], "default": "off", "description": "Onion skin: ghost the previous frame (red) and/or next frame (blue) under each shown frame, to check motion and contact points between frames" },
-                "columns": { "type": "integer", "minimum": 1, "default": 4 }
+                "columns": { "type": "integer", "minimum": 1, "default": 4 },
+                "tiled": { "type": "string", "enum": ["off", "both", "x", "y"], "default": "off", "description": "Tiled mode: repeat each frame 3x3 (both), 3x1 (x) or 1x3 (y) to check that a texture or pattern tiles seamlessly; ruler numbers wrap at the canvas size" }
             }, "required": [] }
         }),
         json!({
@@ -141,10 +142,12 @@ pub(super) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "replace_color",
-            "description": "Swap every pixel of one exact color for another on the active layer (optionally across all frames). Use for recolors and palette swaps.",
+            "description": "Swap every pixel of one color for another on the active layer (optionally every layer and/or every frame). Use for recolors and palette swaps.",
             "inputSchema": { "type": "object", "properties": {
                 "from": hex, "to": hex,
-                "all_frames": { "type": "boolean", "default": false }
+                "all_frames": { "type": "boolean", "default": false },
+                "all_layers": { "type": "boolean", "default": false, "description": "Every layer (locked and tilemap layers are skipped)" },
+                "tolerance": { "type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "Largest per-channel RGBA difference that still matches 'from' (0 = exact)" }
             }, "required": ["from", "to"] }
         }),
         json!({
@@ -391,6 +394,10 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         "both" => OnionMode::Both,
         other => return Ok((tool_err(format!("Unknown onion value '{}'", other)), false)),
     };
+    let tiled = match crate::canvas::TiledMode::parse(opt_str(args, "tiled")?.unwrap_or("off")) {
+        Some(t) => t,
+        None => return Ok((tool_err("Unknown tiled value (use off, both, x or y)".to_string()), false)),
+    };
     let opts = PreviewOptions {
         frames: frames.clone(),
         scale,
@@ -401,6 +408,7 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         columns,
         layer,
         onion,
+        tiled,
     };
     match render_preview(&g, &opts) {
         Ok(p) => {
@@ -413,6 +421,7 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
                 "image_size": [p.width, p.height],
                 "reference": format!("{:?}", reference).to_lowercase(),
                 "onion": format!("{:?}", onion).to_lowercase(),
+                "tiled": tiled.id(),
                 "note": "Ruler numbers label the pixel column/row directly under/beside them; thick grid lines every 8 px."
             });
             Ok((
@@ -640,7 +649,9 @@ fn replace_color(args: &Map<String, Value>, state: &SharedStudioState) -> ToolRe
     let from = match color(args, "from")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
     let to = match color(args, "to")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
     let all = opt_bool(args, "all_frames", false)?;
-    edit(state, "replace_color", json!({}), |doc| Ok(draw::replace_color(doc, from, to, all)))
+    let all_layers = opt_bool(args, "all_layers", false)?;
+    let tolerance = match args.get("tolerance") { None | Some(Value::Null) => 0, Some(_) => req_non_negative_u32(args, "tolerance")?.min(255) as u8 };
+    edit(state, "replace_color", json!({}), |doc| Ok(draw::replace_color_scoped(doc, from, to, tolerance, all_layers, all)))
 }
 
 fn color_ramp(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
@@ -768,7 +779,7 @@ fn transform(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult
         if w < 1 || h < 1 {
             return Ok((tool_err("w and h must be at least 1".into()), false));
         }
-        Some(Selection { x, y, w: w as u32, h: h as u32 })
+        Some(Selection::rect(x, y, w as u32, h as u32))
     } else {
         None
     };
@@ -791,14 +802,14 @@ fn transform(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult
         other => return Ok((tool_err(format!("Unknown transform op '{}'", other)), false)),
     };
     let mut g = lock(state)?;
-    let previous = g.selection;
+    let previous = g.selection.clone();
     if region.is_some() {
         g.selection = region;
     }
     match g.transform_selection(op) {
         Ok(n) => {
             g.last_mcp_tool = Some("transform".to_string());
-            let sel = g.selection.map(|s| json!({ "x": s.x, "y": s.y, "w": s.w, "h": s.h }));
+            let sel = g.selection.as_ref().map(|s| json!({ "x": s.x, "y": s.y, "w": s.w, "h": s.h }));
             Ok((tool_ok(json!({ "changed": n, "selection": sel }).to_string()), true))
         }
         Err(e) => {

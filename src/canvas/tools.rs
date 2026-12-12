@@ -1,7 +1,8 @@
 use super::document::CanvasDocument;
 use super::draw;
+use super::gradient;
 use super::palette::RgbaColor;
-use super::selection::{self, Clip, Selection};
+use super::selection::{self, Clip, SelectOp, Selection};
 use super::StudioState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,12 +18,19 @@ pub enum ToolKind {
     Move,
     /// Steps pixels one shade darker along the palette ramp (Shift: lighter).
     Shade,
+    /// Selects pixels of the clicked color (connected, or all with contiguous off).
+    MagicWand,
+    /// Freehand selection: drag a loop, the pixels inside are selected.
+    Lasso,
+    /// Drag a line to fill the selection (or the same-color region under the
+    /// start point) with a primary-to-secondary gradient.
+    Gradient,
 }
 
 impl ToolKind {
     /// Tools that change pixels (and so respect layer locks).
     pub fn edits_pixels(self) -> bool {
-        !matches!(self, ToolKind::Eyedropper | ToolKind::Select)
+        !matches!(self, ToolKind::Eyedropper | ToolKind::Select | ToolKind::MagicWand | ToolKind::Lasso)
     }
 
     pub fn is_shape(self) -> bool {
@@ -102,9 +110,11 @@ pub fn brush_offsets(size: u32, circle: bool) -> Vec<(i32, i32)> {
     out
 }
 
-/// The pixel plus its mirror images when symmetry is on (no duplicates).
+/// The pixel (wrapped into the canvas in tiled mode) plus its mirror images
+/// when symmetry is on (no duplicates).
 pub fn mirrored_points(state: &StudioState, x: i32, y: i32) -> Vec<(i32, i32)> {
     let (w, h) = (state.doc.width as i32, state.doc.height as i32);
+    let (x, y) = state.wrap_point(x, y);
     let mut pts = vec![(x, y)];
     if state.mirror_x {
         pts.push((w - 1 - x, y));
@@ -145,6 +155,7 @@ fn mirror_changes(state: &mut StudioState, base: &[RgbaColor]) {
 }
 
 pub fn sample_eyedropper(state: &mut StudioState, x: i32, y: i32) -> Option<RgbaColor> {
+    let (x, y) = state.wrap_point(x, y);
     let composited = state.doc.composite_pixel(state.doc.active_frame, x, y)?;
     let sampled = if composited.a > 0 {
         composited
@@ -197,6 +208,14 @@ pub struct ToolController {
     shaded: std::collections::HashSet<(i32, i32)>,
     /// Pixel-perfect pencil: points drawn in the current stroke.
     pp_points: Vec<(i32, i32)>,
+    /// Selection tools: the selection before this drag, and how the new
+    /// one combines with it (Shift adds, Ctrl subtracts).
+    sel_base: Option<Selection>,
+    sel_op: SelectOp,
+    /// Lasso drag: the pixels the path went through.
+    lasso: Vec<(i32, i32)>,
+    /// Gradient tool: the pixels this drag may paint.
+    gradient_mask: Option<Vec<bool>>,
 }
 
 impl ToolController {
@@ -219,6 +238,14 @@ impl ToolController {
         self.selecting = false;
         self.shaded.clear();
         self.pp_points.clear();
+        self.sel_base = None;
+        self.lasso.clear();
+        self.gradient_mask = None;
+    }
+
+    /// The lasso path being drawn, for the canvas preview.
+    pub fn lasso_path(&self) -> &[(i32, i32)] {
+        &self.lasso
     }
 
     pub fn begin_stroke(
@@ -231,7 +258,7 @@ impl ToolController {
         if tool.edits_pixels() && state.doc.active_layer_ref().locked {
             return false;
         }
-        if state.doc.is_tile_layer() && tool != ToolKind::Select {
+        if state.doc.is_tile_layer() && !matches!(tool, ToolKind::Select | ToolKind::Lasso) {
             return self.tile_begin(state, tool, x, y);
         }
         match tool {
@@ -239,16 +266,30 @@ impl ToolController {
                 sample_eyedropper(state, x, y);
                 false
             }
-            ToolKind::Select => {
+            ToolKind::Select | ToolKind::Lasso => {
                 self.selecting = true;
                 self.start = Some((x, y));
                 self.last_point = Some((x, y));
+                self.sel_base = state.selection.clone();
+                self.sel_op = SelectOp::from_modifiers(self.shift, self.ctrl);
+                self.lasso.clear();
+                if tool == ToolKind::Lasso {
+                    self.lasso.push((x, y));
+                }
+                false
+            }
+            ToolKind::MagicWand => {
+                let op = SelectOp::from_modifiers(self.shift, self.ctrl);
+                let picked = selection::magic_wand(&state.doc, x, y, state.wand_contiguous);
+                state.selection = Selection::combine(state.selection.as_ref(), picked, op);
+                state.revision += 1;
                 false
             }
             ToolKind::BucketFill => {
+                let (x, y) = state.wrap_point(x, y);
                 let snapshot = state.doc.clone();
                 let base = state.doc.active_layer_ref().pixels.clone();
-                if state.selection.map_or(false, |s| !s.contains(x, y)) {
+                if state.selection.as_ref().map_or(false, |s| !s.contains(x, y)) {
                     return false;
                 }
                 let Some(target) = state.doc.get_pixel(x, y) else {
@@ -270,7 +311,7 @@ impl ToolController {
                         for (idx, px) in layer.pixels.iter_mut().enumerate() {
                             let gx = (idx % w) as i32;
                             let gy = (idx / w) as i32;
-                            if *px == target && state.selection.map_or(true, |s| s.contains(gx, gy)) {
+                            if *px == target && state.selection.as_ref().map_or(true, |s| s.contains(gx, gy)) {
                                 *px = fill;
                                 changed += 1;
                             }
@@ -335,13 +376,27 @@ impl ToolController {
                 self.layer_base = Some(state.doc.active_layer_ref().pixels.clone());
                 if tool == ToolKind::Move {
                     self.had_selection = state.selection.is_some();
-                    let sel = state.selection.unwrap_or_else(|| Selection::all(&state.doc));
-                    self.lifted = selection::copy_region(&state.doc, sel).map(|c| {
-                        let s = sel.clamped(state.doc.width, state.doc.height).unwrap_or(sel);
+                    let sel = state.selection.clone().unwrap_or_else(|| Selection::all(&state.doc));
+                    self.lifted = selection::copy_region(&state.doc, &sel).map(|c| {
+                        let s = sel.clamped(state.doc.width, state.doc.height).unwrap_or_else(|| sel.clone());
                         (s, c)
                     });
                 }
                 self.redraw_from_base(state, tool, x, y)
+            }
+            ToolKind::Gradient => {
+                let mask = gradient::region_mask(&state.doc, state.selection.clone(), x, y);
+                if !mask.contains(&true) {
+                    return false;
+                }
+                self.stroke_snapshot = Some(state.doc.clone());
+                self.stroke_revision = state.revision;
+                self.stroke_modified = false;
+                self.start = Some((x, y));
+                self.last_point = Some((x, y));
+                self.layer_base = Some(state.doc.active_layer_ref().pixels.clone());
+                self.gradient_mask = Some(mask);
+                self.redraw_gradient(state, x, y)
             }
         }
     }
@@ -367,10 +422,22 @@ impl ToolController {
                     self.last_point = Some((x, y));
                     let (w, h) = (state.doc.width as i32, state.doc.height as i32);
                     let clamp = |(px, py): (i32, i32)| (px.clamp(0, w - 1), py.clamp(0, h - 1));
-                    state.selection = Some(Selection::from_corners(clamp(start), clamp((x, y))));
+                    let rect = Selection::from_corners(clamp(start), clamp((x, y)));
+                    state.selection = Selection::combine(self.sel_base.as_ref(), Some(rect), self.sel_op);
                     return true;
                 }
             }
+            return false;
+        }
+        if tool == ToolKind::Lasso {
+            if self.selecting && Some((x, y)) != self.last_point {
+                self.last_point = Some((x, y));
+                self.lasso.push((x, y));
+                return true;
+            }
+            return false;
+        }
+        if tool == ToolKind::MagicWand {
             return false;
         }
         if state.doc.is_tile_layer() {
@@ -384,6 +451,14 @@ impl ToolController {
         if state.revision != self.stroke_revision {
             self.abort_stroke();
             return false;
+        }
+
+        if tool == ToolKind::Gradient {
+            if Some((x, y)) == self.last_point {
+                return false;
+            }
+            self.last_point = Some((x, y));
+            return self.redraw_gradient(state, x, y);
         }
 
         if tool.is_shape() || tool == ToolKind::Move {
@@ -476,7 +551,7 @@ impl ToolController {
     }
 
     fn shade_one(&mut self, state: &mut StudioState, x: i32, y: i32) -> bool {
-        if state.selection.map_or(false, |s| !s.contains(x, y)) || !self.shaded.insert((x, y)) {
+        if state.selection.as_ref().map_or(false, |s| !s.contains(x, y)) || !self.shaded.insert((x, y)) {
             return false;
         }
         let Some(prev) = state.doc.get_pixel(x, y) else { return false };
@@ -494,7 +569,7 @@ impl ToolController {
         let mut changed = false;
         for (dx, dy) in offsets {
             for (px, py) in mirrored_points(state, x + dx, y + dy) {
-                if state.selection.map_or(false, |s| !s.contains(px, py)) {
+                if state.selection.as_ref().map_or(false, |s| !s.contains(px, py)) {
                     continue;
                 }
                 if let Some(prev) = state.doc.get_pixel(px, py) {
@@ -540,7 +615,7 @@ impl ToolController {
             ToolKind::Move => {
                 if let Some((from, clip)) = &self.lifted {
                     let (dx, dy) = (x - start.0, y - start.1);
-                    selection::clear_region(doc, *from);
+                    selection::clear_region(doc, from);
                     selection::stamp(doc, clip, from.x + dx, from.y + dy);
                     if self.had_selection {
                         state.selection = Some(from.offset(dx, dy));
@@ -570,12 +645,49 @@ impl ToolController {
         true
     }
 
+    /// Gradient: rebuild the layer from the drag start, then fill the masked
+    /// region from the start point to `(x, y)` (Shift snaps to 45 degrees).
+    /// Symmetry is not applied: the gradient already spans the whole region.
+    fn redraw_gradient(&mut self, state: &mut StudioState, x: i32, y: i32) -> bool {
+        let (Some(base), Some(start), Some(mask)) = (self.layer_base.as_ref(), self.start, self.gradient_mask.as_ref()) else {
+            return false;
+        };
+        state.doc.active_layer_mut().pixels.clone_from(base);
+        let end = if self.shift { constrain_point(ToolKind::Line, start, (x, y), state.iso) } else { (x, y) };
+        let g = gradient::Gradient::new(
+            state.primary_color,
+            state.secondary_color,
+            state.gradient_mode,
+            state.gradient_shape,
+            start,
+            end,
+            &state.doc.palette.colors,
+        );
+        gradient::fill(&mut state.doc, mask, &g, state.alpha_lock);
+        self.stroke_modified = *base != state.doc.active_layer_ref().pixels;
+        state.revision += 1;
+        self.stroke_revision = state.revision;
+        true
+    }
+
+    /// The gradient line being dragged (start, current point), for a guide overlay.
+    pub fn gradient_line(&self) -> Option<((i32, i32), (i32, i32))> {
+        self.gradient_mask.as_ref()?;
+        Some((self.start?, self.last_point?))
+    }
+
     pub fn end_stroke(&mut self, state: &mut StudioState) -> bool {
         if self.selecting {
-            // A click without dragging clears the selection.
-            if self.start == self.last_point {
-                state.selection = None;
+            let clicked = self.start == self.last_point;
+            if clicked {
+                // A plain click without dragging clears the selection.
+                state.selection = if self.sel_op == SelectOp::Replace { None } else { self.sel_base.take() };
+            } else if !self.lasso.is_empty() {
+                let picked = selection::lasso(&self.lasso, state.doc.width, state.doc.height);
+                state.selection = Selection::combine(self.sel_base.as_ref(), picked, self.sel_op);
             }
+            self.lasso.clear();
+            self.sel_base = None;
             self.selecting = false;
             self.start = None;
             self.last_point = None;
@@ -592,6 +704,7 @@ impl ToolController {
         self.layer_base = None;
         self.lifted = None;
         self.shaded.clear();
+        self.gradient_mask = None;
 
         if let Some(snap) = snapshot {
             if state.revision == expected_revision && modified {
@@ -611,6 +724,7 @@ impl ToolController {
                 false
             }
             ToolKind::BucketFill => {
+                let (x, y) = state.wrap_point(x, y);
                 let Some((c, r, _)) = state.doc.tile_at(x, y) else { return false };
                 let snapshot = state.doc.clone();
                 let changed = match state.brush_terrain() {
@@ -759,7 +873,7 @@ fn constrain_point(tool: ToolKind, start: (i32, i32), p: (i32, i32), iso: bool) 
 
 /// Undo changes outside the selection, so tools only paint inside it.
 fn restore_outside_selection(state: &mut StudioState, base: &[RgbaColor]) {
-    let Some(sel) = state.selection else { return };
+    let Some(sel) = state.selection.clone() else { return };
     let w = state.doc.width as i32;
     let layer = &mut state.doc.active_layer_mut().pixels;
     if layer.len() != base.len() {
@@ -882,19 +996,19 @@ mod tests {
         let mut tc = ToolController::new();
 
         drag(&mut tc, &mut s, ToolKind::Select, (0, 0), (2, 2));
-        assert_eq!(s.selection, Some(Selection { x: 0, y: 0, w: 3, h: 3 }));
+        assert_eq!(s.selection, Some(Selection::rect(0, 0, 3, 3)));
 
         // Move drags only the selected pixel, and the selection follows.
         drag(&mut tc, &mut s, ToolKind::Move, (1, 1), (4, 2));
         assert_eq!(s.doc.get_pixel(1, 1), Some(RgbaColor::TRANSPARENT));
         assert_eq!(s.doc.get_pixel(4, 2), Some(red));
         assert_eq!(s.doc.get_pixel(6, 6), Some(red));
-        assert_eq!(s.selection, Some(Selection { x: 3, y: 1, w: 3, h: 3 }));
+        assert_eq!(s.selection, Some(Selection::rect(3, 1, 3, 3)));
         assert!(s.undo());
         assert_eq!(s.doc.get_pixel(1, 1), Some(red));
 
         // Painting is clipped to the selection.
-        s.selection = Some(Selection { x: 0, y: 0, w: 2, h: 8 });
+        s.selection = Some(Selection::rect(0, 0, 2, 8));
         s.primary_color = RgbaColor::rgb(0, 0, 255);
         drag(&mut tc, &mut s, ToolKind::Pencil, (0, 4), (7, 4));
         assert_eq!(s.doc.get_pixel(1, 4), Some(s.primary_color));
@@ -923,13 +1037,74 @@ mod tests {
         s.apply_manage_layer("unlock", "Layer 1").unwrap();
 
         s.doc.set_pixel(0, 0, RgbaColor::WHITE);
-        s.selection = Some(Selection { x: 0, y: 0, w: 2, h: 2 });
+        s.selection = Some(Selection::rect(0, 0, 2, 2));
         assert!(s.cut_selection());
         assert_eq!(opaque(&s), 0);
-        s.selection = Some(Selection { x: 5, y: 5, w: 1, h: 1 });
+        s.selection = Some(Selection::rect(5, 5, 1, 1));
         assert!(s.paste());
         assert_eq!(s.doc.get_pixel(5, 5), Some(RgbaColor::WHITE));
-        assert_eq!(s.selection, Some(Selection { x: 5, y: 5, w: 2, h: 2 }));
+        assert_eq!(s.selection, Some(Selection::rect(5, 5, 2, 2)));
+    }
+
+    #[test]
+    fn wand_lasso_modifiers_and_masked_move() {
+        let mut s = StudioState::new();
+        s.doc = CanvasDocument::new_canvas(8, 8, RgbaColor::TRANSPARENT).unwrap();
+        let red = RgbaColor::rgb(255, 0, 0);
+        s.doc.fill_rect(0, 0, 2, 2, red);
+        s.doc.set_pixel(5, 5, red);
+        let mut tc = ToolController::new();
+
+        // Wand picks the connected block; Shift adds the far pixel (by color).
+        tc.begin_stroke(&mut s, ToolKind::MagicWand, 0, 0);
+        assert_eq!(s.selection, Some(Selection::rect(0, 0, 2, 2)));
+        s.wand_contiguous = false;
+        tc.shift = true;
+        tc.begin_stroke(&mut s, ToolKind::MagicWand, 5, 5);
+        assert_eq!(s.selection.as_ref().map(|s| s.count()), Some(5));
+        tc.shift = false;
+
+        // Ctrl-drag with the rectangle subtracts.
+        tc.ctrl = true;
+        drag(&mut tc, &mut s, ToolKind::Select, (4, 4), (7, 7));
+        tc.ctrl = false;
+        assert_eq!(s.selection, Some(Selection::rect(0, 0, 2, 2)));
+
+        // Lasso replaces with the drawn loop; a plain click clears.
+        tc.begin_stroke(&mut s, ToolKind::Lasso, 4, 4);
+        for p in [(6, 4), (6, 6), (4, 6)] {
+            tc.continue_stroke(&mut s, ToolKind::Lasso, p.0, p.1);
+        }
+        assert_eq!(tc.lasso_path().len(), 4);
+        tc.end_stroke(&mut s);
+        assert_eq!(s.selection, Some(Selection::rect(4, 4, 3, 3)));
+        drag(&mut tc, &mut s, ToolKind::Lasso, (1, 1), (1, 1));
+        assert_eq!(s.selection, None);
+
+        // Moving a shaped selection carries only the selected pixels.
+        s.doc.set_pixel(1, 0, RgbaColor::WHITE);
+        s.wand_contiguous = true;
+        tc.begin_stroke(&mut s, ToolKind::MagicWand, 0, 0);
+        assert_eq!(s.selection.as_ref().map(|s| s.count()), Some(3));
+        drag(&mut tc, &mut s, ToolKind::Move, (0, 0), (0, 3));
+        assert_eq!(s.doc.get_pixel(1, 0), Some(RgbaColor::WHITE), "unselected pixel stays");
+        assert_eq!(s.doc.get_pixel(0, 0), Some(RgbaColor::TRANSPARENT));
+        assert_eq!(s.doc.get_pixel(0, 3), Some(red));
+        assert_eq!(s.doc.get_pixel(1, 3), Some(RgbaColor::TRANSPARENT), "the hole moved too");
+        assert!(s.selection.as_ref().is_some_and(|sel| sel.contains(0, 3) && !sel.contains(1, 3)));
+
+        // Painting is clipped to the shaped selection.
+        s.primary_color = RgbaColor::rgb(0, 0, 255);
+        drag(&mut tc, &mut s, ToolKind::Pencil, (0, 4), (3, 4));
+        assert_eq!(s.doc.get_pixel(1, 4), Some(s.primary_color));
+        assert_eq!(s.doc.get_pixel(2, 4), Some(RgbaColor::TRANSPARENT));
+
+        // Flipping a shaped selection flips its mask too.
+        let before = s.selection.clone().unwrap();
+        s.transform_selection(crate::canvas::Transform::FlipH).unwrap();
+        let after = s.selection.clone().unwrap();
+        assert_eq!(after.count(), before.count());
+        assert!(after.contains(1, 3) && !after.contains(0, 3));
     }
 
     #[test]
@@ -979,5 +1154,36 @@ mod tests {
         assert!(tc.begin_stroke(&mut s, ToolKind::BucketFill, 1, 1));
         assert_eq!(s.doc.get_pixel(1, 1), Some(RgbaColor::rgb(0, 255, 0)));
         assert_eq!(s.doc.get_pixel(4, 4), Some(RgbaColor::rgb(0, 255, 0)));
+    }
+
+    #[test]
+    fn gradient_tool_previews_fills_region_and_undoes_in_one_step() {
+        let mut s = StudioState::new();
+        s.doc = CanvasDocument::new_canvas(8, 4, RgbaColor::TRANSPARENT).unwrap();
+        let (a, b) = (RgbaColor::rgb(255, 0, 0), RgbaColor::rgb(0, 0, 255));
+        (s.primary_color, s.secondary_color) = (a, b);
+        // A wall at x = 5 stops the contiguous region.
+        for y in 0..4 {
+            s.doc.set_pixel(5, y, RgbaColor::BLACK);
+        }
+        let mut tc = ToolController::new();
+        assert!(tc.begin_stroke(&mut s, ToolKind::Gradient, 0, 0));
+        tc.continue_stroke(&mut s, ToolKind::Gradient, 2, 0);
+        assert_eq!(tc.gradient_line(), Some(((0, 0), (2, 0))));
+        tc.continue_stroke(&mut s, ToolKind::Gradient, 4, 0);
+        assert!(tc.end_stroke(&mut s));
+        assert_eq!(s.doc.get_pixel(0, 2), Some(a));
+        assert_eq!(s.doc.get_pixel(4, 2), Some(b));
+        assert_eq!(s.doc.get_pixel(6, 2), Some(RgbaColor::TRANSPARENT), "outside the region");
+        assert!(s.doc.active_layer_ref().pixels.iter().all(|p| [a, b, RgbaColor::BLACK, RgbaColor::TRANSPARENT].contains(p)));
+        assert!(s.undo());
+        assert_eq!(s.doc.get_pixel(0, 2), Some(RgbaColor::TRANSPARENT));
+        assert!(!s.history.can_undo(), "the whole drag was one step");
+
+        // With a selection, only the selection is painted.
+        s.selection = Some(Selection::rect(6, 0, 2, 2));
+        drag(&mut tc, &mut s, ToolKind::Gradient, (6, 0), (7, 0));
+        assert_eq!(s.doc.get_pixel(7, 1), Some(b));
+        assert_eq!(s.doc.get_pixel(7, 2), Some(RgbaColor::TRANSPARENT));
     }
 }
