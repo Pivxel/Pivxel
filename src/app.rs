@@ -187,6 +187,10 @@ pub struct PivxelApp {
     cursor_applied: Option<(CursorKind, u32)>,
     cursor_cache: std::collections::HashMap<(CursorKind, u32), CustomCursor>,
     pub sheet_import: crate::ui::sheet_import_modal::SheetImportModalState,
+    /// Lua mods from the mods folder, loaded when the window opens.
+    pub mods: crate::mods::ModManager,
+    /// The Mods menu rows, rebuilt when mods load.
+    mod_menu: Vec<crate::mods::ModMenuEntry>,
 }
 
 impl PivxelApp {
@@ -266,6 +270,8 @@ impl PivxelApp {
             cursor_applied: None,
             cursor_cache: std::collections::HashMap::new(),
             sheet_import: Default::default(),
+            mods: Default::default(),
+            mod_menu: Vec::new(),
         }
     }
 
@@ -525,6 +531,38 @@ impl PivxelApp {
 
     fn set_notice(&mut self, n: Result<String, String>) {
         self.notice = Some(n);
+    }
+
+    /// (Re)load the Lua mods. At startup only problems are reported;
+    /// Mods > Reload always says what loaded.
+    fn reload_mods(&mut self, announce: bool) {
+        let Some(dir) = crate::mods::mods_dir() else {
+            if announce {
+                self.set_notice(Err("No config folder for mods (APPDATA is not set)".into()));
+            }
+            return;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let summary = self.mods.reload(&dir, &self.shared_state);
+        self.mod_menu = self.mods.menu_entries();
+        let problems = !self.mods.warnings.is_empty() || self.mods.mods().any(|m| m.error.is_some());
+        if announce || problems {
+            self.set_notice(if problems { Err(summary) } else { Ok(summary) });
+        }
+    }
+
+    fn open_mods_folder(&mut self) {
+        let Some(dir) = crate::mods::mods_dir() else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(windows)]
+        let opener = "explorer";
+        #[cfg(target_os = "macos")]
+        let opener = "open";
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let opener = "xdg-open";
+        if let Err(e) = std::process::Command::new(opener).arg(&dir).spawn() {
+            self.set_notice(Err(format!("Couldn't open {}: {}", dir.display(), e)));
+        }
     }
 
     fn open_dialog(&mut self, start_dir: Option<&Path>) {
@@ -927,6 +965,14 @@ impl PivxelApp {
                 let mut g = state.lock().expect("studio state lock");
                 g.tiled_dim = !g.tiled_dim;
             }
+            ModCommand(i) => {
+                self.tool_ctrl.abort_stroke();
+                self.canvas_cache.clear_interaction();
+                let result = self.mods.run(i, &state);
+                self.set_notice(result);
+            }
+            ReloadMods => self.reload_mods(true),
+            OpenModsFolder => self.open_mods_folder(),
         }
     }
 
@@ -975,6 +1021,14 @@ impl PivxelApp {
         for k in keys {
             if let SimpleKey::Char(c) = k {
                 let lower = c.to_ascii_lowercase();
+                // Mod shortcuts (always Ctrl or Alt; Pivxel's own are never given to mods).
+                if cmd || self.input.alt {
+                    if let Some(i) = self.mods.command_for_shortcut(cmd, shift, self.input.alt, lower) {
+                        self.menu.open = None;
+                        self.perform_menu(MenuAction::ModCommand(i));
+                        continue;
+                    }
+                }
                 if cmd && matches!(lower, '=' | '+' | '-' | '0') {
                     self.perform_menu(match lower {
                         '-' => MenuAction::ZoomOut,
@@ -1329,7 +1383,7 @@ impl PivxelApp {
             // Menu sits under modals but over everything else.
             if modal_open {
                 ui.modal_blocking = true;
-                show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx);
+                show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx, &self.mod_menu);
                 ui.modal_blocking = false;
                 new_sprite = show_new_sprite_modal(
                     &mut ui,
@@ -1352,7 +1406,7 @@ impl PivxelApp {
                 imported_sheet = crate::ui::sheet_import_modal::show_sheet_import_modal(&mut ui, &mut self.sheet_import);
             } else {
                 ui.modal_blocking = false;
-                menu_action = show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx);
+                menu_action = show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx, &self.mod_menu);
             }
 
             ui.draw_tooltip();
@@ -1655,6 +1709,7 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
         if self.window.is_some() {
             return;
         }
+        self.reload_mods(false);
 
         let icon = window_icon_rgba()
             .ok()

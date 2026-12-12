@@ -8,6 +8,14 @@ pub const MAX_HISTORY: usize = 100;
 pub struct History {
     pub undo_stack: VecDeque<CanvasDocument>,
     pub redo_stack: Vec<CanvasDocument>,
+    /// While a group is open (a mod command running), only the first snapshot
+    /// is kept, so the whole command undoes in one step.
+    group: Option<GroupState>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GroupState {
+    pushed: bool,
 }
 
 impl History {
@@ -15,7 +23,36 @@ impl History {
         Self::default()
     }
 
+    /// Start collecting every change into one undo step.
+    pub fn begin_group(&mut self) {
+        self.group = Some(GroupState { pushed: false });
+    }
+
+    /// Close the group: everything since `begin_group` is one undo step.
+    pub fn end_group(&mut self) {
+        self.group = None;
+    }
+
+    /// Close the group and throw its changes away, putting `doc` back to how
+    /// it was at `begin_group`. Returns true if anything was rolled back.
+    pub fn abort_group(&mut self, doc: &mut CanvasDocument) -> bool {
+        let pushed = self.group.take().is_some_and(|g| g.pushed);
+        if pushed {
+            if let Some(before) = self.undo_stack.pop_back() {
+                *doc = before;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn push(&mut self, snapshot: CanvasDocument) {
+        if let Some(g) = &mut self.group {
+            if g.pushed {
+                return;
+            }
+            g.pushed = true;
+        }
         if self.undo_stack.len() >= MAX_HISTORY {
             self.undo_stack.pop_front();
         }

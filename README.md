@@ -71,6 +71,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Gradient Tool** (`Shift+G`): Drag a line to fill the selection, or the same-color area under the start point when nothing is selected, from the primary to the secondary color. **Dither** (default) mixes only the two colors in an ordered 4×4 Bayer pattern, **Steps** bands through the palette colors between them (or a few blended bands if they aren't both in the palette), **Smooth** blends RGBA. Linear or radial, live preview, `Shift` snaps to 45°, respects layer locks and alpha lock, one undo step. Symmetry doesn't apply to gradients.
 - **Layer Blend Modes**: Normal, Multiply, Screen, Overlay, Darken, Lighten, Color Dodge, Color Burn, Hard Light, Soft Light, Difference, Exclusion, Addition and Subtract (W3C formulas). Click the mode button next to the layer opacity slider to cycle (right-click goes back). Used on the canvas, in previews and in every export, and saved in `.pivxel` projects.
 - **Tiled Mode**: View > Tiled Mode shows the canvas repeated 3x3 (Both), 3x1 (X only) or 1x3 (Y only) to check that textures tile seamlessly. Pencil, Eraser, Shade, Bucket and Eyedropper work on any copy and wrap around the edges. Copies are dimmed (View > Dim Tiled Copies to turn off).
+- **Lua Mods**: Add your own commands to the Mods menu with small Luau scripts that use the same tools as Claude. Each command is one undo step, and mods run sandboxed. See [Making Mods](#making-mods).
 
 ---
 
@@ -248,6 +249,69 @@ Pivxel exposes 62 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
   - **Single Frame PNG**: Exports the active (or selected) composited frame as a lossless PNG.
   - **Sprite Sheet PNG**: Composites all frames into a lossless PNG grid with configurable column count (defaults to a horizontal strip when unset).
   - **Nearest-Neighbor Scaling**: Choose `1x`, `2x`, `4x`, or `8x` integer scaling with zero blurring or anti-aliasing.
+
+---
+
+## Making Mods
+
+Mods add commands to Pivxel's **Mods** menu with a small [Luau](https://luau.org) script (Luau is the Lua dialect Roblox uses). A mod can do anything Claude can do in Pivxel, because scripts call the same tools listed in the [MCP Tool Reference](#mcp-tool-reference).
+
+### Installing a mod
+
+1. **Mods > Open Mods Folder** (on Windows this is `%APPDATA%\Pivxel\mods`).
+2. Put the mod's folder in there, e.g. `mods\outline-every-frame\`.
+3. **Mods > Reload Mods**. Its commands appear in the Mods menu, grouped under the mod's name.
+
+Each command is **one undo step**: `Ctrl+Z` undoes everything it did. If a command fails partway, its changes are rolled back and the error shows in the status bar.
+
+Try the examples in [`examples/mods`](examples/mods): *Outline Every Frame*, *Face the Other Way* and *Palette Tools*.
+
+### Writing a mod
+
+A mod is a folder with two files:
+
+```
+my-mod/
+  mod.json   (optional: name, author, version, description)
+  main.lua   (the script)
+```
+
+```json
+{ "name": "Outline Every Frame", "author": "you", "version": "1.0.0", "description": "Outlines all frames." }
+```
+
+`main.lua` runs once when mods load. It registers commands; the function you pass runs each time someone clicks the command:
+
+```lua
+pivxel.add_menu_command("Outline every frame", function()
+  local state = pivxel.run_tool("get_canvas_state", { include_pixels = false })
+  for frame = 0, state.frame_count - 1 do       -- frames are numbered from 0
+    pivxel.run_tool("select_frame", { index = frame })
+    pivxel.run_tool("outline", { hex = "#2B2D42" })
+  end
+  pivxel.show_status("Outlined " .. state.frame_count .. " frames")
+end, { shortcut = "Ctrl+Shift+L", tooltip = "Outline the active layer in every frame" })
+```
+
+### The API
+
+| Function | What it does |
+|---|---|
+| `pivxel.add_menu_command(label, fn, options?)` | Adds a command to the Mods menu. Only works while `main.lua` loads. `options` can hold `shortcut` (e.g. `"Ctrl+Shift+L"` or `"Alt+7"`) and `tooltip`. |
+| `pivxel.run_tool(name, args?)` | Runs one of Pivxel's [MCP tools](#mcp-tool-reference) with a table of arguments and returns its reply: a table when the tool replies with JSON (like `get_canvas_state`), otherwise text. A tool error stops the command with that message. |
+| `pivxel.show_status(text)` | Shows a message in the status bar when the command finishes. `print(...)` does the same. |
+
+**Shortcuts** must use `Ctrl` or `Alt` (so mods can't take over single-key tool shortcuts like `B` or `W`). Pivxel's own `Ctrl` shortcuts (`N O S E Z Y A C D X V 0`) are never given to mods, and the first mod to ask for a shortcut gets it; either way the command still works from the menu, and the status bar says why it has no shortcut.
+
+### What mods can't do
+
+Mods run in a sandbox, so a mod you download can't harm your computer:
+
+- No file, program or network access (`io`, `os.execute`, `require` and friends are gone). Mods change the open sprite only through `run_tool`, and the user can undo it.
+- Globals and the `pivxel` table are read-only.
+- A command that runs longer than 10 seconds (2 seconds while loading) is stopped, and each mod is limited to 64 MB of memory.
+
+Share your mods in the [Mods discussions](https://github.com/Pivxel/Pivxel/discussions).
 
 ---
 

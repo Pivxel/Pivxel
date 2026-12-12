@@ -1,6 +1,9 @@
 //! Top menu bar with drop-down menus.
 
+use std::borrow::Cow;
+
 use super::font::{measure_text, GLYPH_H};
+use crate::mods::ModMenuEntry;
 use super::pixui::{PixUi, Rect, SimpleKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +72,10 @@ pub enum MenuAction {
     TiledX,
     TiledY,
     ToggleTiledDim,
+    /// Run the mod command with this index in `ModManager::commands`.
+    ModCommand(usize),
+    ReloadMods,
+    OpenModsFolder,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -113,27 +120,64 @@ impl MenuState {
 }
 
 struct Item {
-    label: &'static str,
-    shortcut: &'static str,
+    label: Cow<'static, str>,
+    shortcut: Cow<'static, str>,
     action: MenuAction,
     enabled: bool,
     checked: Option<bool>,
+    tooltip: Option<String>,
 }
 
 enum Entry {
     Item(Item),
+    /// A non-clickable heading inside a menu (a mod's name).
+    Label(String),
     Sep,
 }
 
 fn item(label: &'static str, shortcut: &'static str, action: MenuAction, enabled: bool) -> Entry {
-    Entry::Item(Item { label, shortcut, action, enabled, checked: None })
+    Entry::Item(Item { label: label.into(), shortcut: shortcut.into(), action, enabled, checked: None, tooltip: None })
 }
 
 fn check(label: &'static str, shortcut: &'static str, action: MenuAction, enabled: bool, on: bool) -> Entry {
-    Entry::Item(Item { label, shortcut, action, enabled, checked: Some(on) })
+    Entry::Item(Item { label: label.into(), shortcut: shortcut.into(), action, enabled, checked: Some(on), tooltip: None })
 }
 
-fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
+/// The Mods menu: each mod's name with its commands under it, then Reload and
+/// Open Mods Folder.
+fn mods_menu(e: bool, mods: &[ModMenuEntry]) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for m in mods {
+        match m {
+            ModMenuEntry::Header(name) => out.push(Entry::Label(name.clone())),
+            ModMenuEntry::Command { index, label, shortcut, tooltip } => out.push(Entry::Item(Item {
+                label: format!("  {}", label).into(),
+                shortcut: shortcut.clone().into(),
+                action: MenuAction::ModCommand(*index),
+                enabled: e,
+                checked: None,
+                tooltip: tooltip.clone(),
+            })),
+            ModMenuEntry::Broken { name, error } => out.push(Entry::Item(Item {
+                label: format!("{} (failed to load)", name).into(),
+                shortcut: "".into(),
+                action: MenuAction::ReloadMods,
+                enabled: false,
+                checked: None,
+                tooltip: Some(error.clone()),
+            })),
+        }
+    }
+    if mods.is_empty() {
+        out.push(Entry::Label("No mods installed".to_string()));
+    }
+    out.push(Entry::Sep);
+    out.push(item("Reload Mods", "", MenuAction::ReloadMods, true));
+    out.push(item("Open Mods Folder", "", MenuAction::OpenModsFolder, true));
+    out
+}
+
+fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry>)> {
     use crate::canvas::TiledMode;
     use MenuAction::*;
     let e = c.editor;
@@ -261,6 +305,7 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
                 check("Dim Tiled Copies", "", ToggleTiledDim, e && c.tiled != TiledMode::Off, c.tiled_dim),
             ],
         ),
+        ("Mods", mods_menu(e, mods)),
     ]
 }
 
@@ -269,9 +314,9 @@ const ITEM_H: i32 = 12;
 /// Draw the bar (and any open menu). Call after everything else so the
 /// drop-down sits on top; while a menu is open the rest of the UI should be
 /// drawn with `modal_blocking = true`.
-pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &MenuContext) -> Option<MenuAction> {
+pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &MenuContext, mods: &[ModMenuEntry]) -> Option<MenuAction> {
     let th = ui.theme();
-    let menus = menus(ctx);
+    let menus = menus(ctx, mods);
     ui.buf.fill_rect(rect, th.panel_face);
     ui.buf.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1), th.panel_hi);
     ui.buf.fill_rect(Rect::new(rect.x, rect.bottom() - 1, rect.w, 1), th.outline);
@@ -308,12 +353,16 @@ pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &M
         let entries = &menus[i].1;
         let label_w = entries
             .iter()
-            .filter_map(|e| if let Entry::Item(it) = e { Some(measure_text(it.label)) } else { None })
+            .filter_map(|e| match e {
+                Entry::Item(it) => Some(measure_text(&it.label)),
+                Entry::Label(l) => Some(measure_text(l)),
+                Entry::Sep => None,
+            })
             .max()
             .unwrap_or(40);
         let key_w = entries
             .iter()
-            .filter_map(|e| if let Entry::Item(it) = e { Some(measure_text(it.shortcut)) } else { None })
+            .filter_map(|e| if let Entry::Item(it) = e { Some(measure_text(&it.shortcut)) } else { None })
             .max()
             .unwrap_or(0);
         let w = 14 + label_w + 16 + key_w + 8;
@@ -332,8 +381,17 @@ pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &M
                     ui.buf.fill_rect(Rect::new(drop.x + 4, y + 2, drop.w - 8, 1), th.panel_sh);
                     y += 5;
                 }
+                Entry::Label(text) => {
+                    ui.buf.draw_text(drop.x + 6, y + (ITEM_H - GLYPH_H) / 2, text, th.text_dim);
+                    y += ITEM_H;
+                }
                 Entry::Item(it) => {
                     let r = Rect::new(drop.x + 2, y, drop.w - 4, ITEM_H);
+                    if let Some(tip) = &it.tooltip {
+                        if ui.hovered(r) {
+                            ui.set_tooltip(tip.clone());
+                        }
+                    }
                     let hov = it.enabled && ui.hovered(r);
                     if hov {
                         ui.buf.fill_rect(r, th.titlebar_bg);
@@ -350,9 +408,9 @@ pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &M
                     if it.checked == Some(true) {
                         ui.buf.fill_rect(Rect::new(r.x + 3, ty + 2, 4, 4), th.accent);
                     }
-                    ui.buf.draw_text(r.x + 12, ty, it.label, col);
+                    ui.buf.draw_text(r.x + 12, ty, &it.label, col);
                     if !it.shortcut.is_empty() {
-                        ui.buf.draw_text(r.right() - 4 - measure_text(it.shortcut), ty, it.shortcut, dim);
+                        ui.buf.draw_text(r.right() - 4 - measure_text(&it.shortcut), ty, &it.shortcut, dim);
                     }
                     y += ITEM_H;
                 }
