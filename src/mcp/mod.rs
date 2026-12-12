@@ -1,3 +1,4 @@
+mod anim;
 mod art;
 mod tiles;
 pub mod bridge;

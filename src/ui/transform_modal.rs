@@ -5,7 +5,7 @@ use crate::canvas::{SharedStudioState, ToolController, Transform};
 
 use super::font::GLYPH_H;
 use super::pixui::{PixUi, Rect};
-use super::skin::{IconKind, COL_STATUS_ERR, COL_STATUS_OK, COL_TEXT, COL_TEXT_DIM};
+use super::skin::IconKind;
 
 #[derive(Clone, Debug)]
 pub struct TransformModalState {
@@ -78,15 +78,16 @@ pub fn show_transform_modal(
         (target, !g.doc.is_tile_layer() && !g.doc.active_layer_ref().locked)
     };
 
+    let th = ui.theme();
     let left = win.x + 8;
     let mut y = title_r.bottom() + 7;
-    ui.buf.draw_text(left, y, &target, COL_TEXT_DIM);
+    ui.buf.draw_text(left, y, &target, th.text_dim);
     y += GLYPH_H + 7;
 
     // Rotate
-    ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Angle:", COL_TEXT);
+    ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Angle:", th.text);
     ui.text_input("tf_angle", Rect::new(left + 42, y, 48, 15), &mut modal.angle_input, "45", 7);
-    ui.buf.draw_text(left + 93, y + (15 - GLYPH_H) / 2, "deg", COL_TEXT_DIM);
+    ui.buf.draw_text(left + 93, y + (15 - GLYPH_H) / 2, "deg", th.text_dim);
     let angle = modal.angle_input.trim().parse::<f32>().ok().filter(|a| a.is_finite());
     if ui.button(
         Rect::new(win.right() - 8 - 70, y, 70, 15),
@@ -103,9 +104,9 @@ pub fn show_transform_modal(
     y += 22;
 
     // Scale
-    ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Size:", COL_TEXT);
+    ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Size:", th.text);
     ui.text_input("tf_w", Rect::new(left + 42, y, 40, 15), &mut modal.width_input, "w", 5);
-    ui.buf.draw_text(left + 86, y + (15 - GLYPH_H) / 2, "x", COL_TEXT_DIM);
+    ui.buf.draw_text(left + 86, y + (15 - GLYPH_H) / 2, "x", th.text_dim);
     ui.text_input("tf_h", Rect::new(left + 95, y, 40, 15), &mut modal.height_input, "h", 5);
     let size = match (modal.width_input.trim().parse::<u32>(), modal.height_input.trim().parse::<u32>()) {
         (Ok(w), Ok(h)) if w >= 1 && h >= 1 => Some((w, h)),
@@ -126,9 +127,9 @@ pub fn show_transform_modal(
     y += 24;
 
     match &modal.status {
-        Some(Ok(msg)) => ui.buf.draw_text(left, y, msg, COL_STATUS_OK),
-        Some(Err(msg)) => ui.buf.draw_text(left, y, msg, COL_STATUS_ERR),
-        None if !can_edit => ui.buf.draw_text(left, y, "Pick a pixel layer that isn't locked", COL_STATUS_ERR),
+        Some(Ok(msg)) => ui.buf.draw_text(left, y, msg, th.status_ok),
+        Some(Err(msg)) => ui.buf.draw_text(left, y, msg, th.status_err),
+        None if !can_edit => ui.buf.draw_text(left, y, "Pick a pixel layer that isn't locked", th.status_err),
         None => {}
     }
 }

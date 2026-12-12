@@ -7,12 +7,14 @@ pub mod lint;
 pub mod palette;
 pub mod reference;
 pub mod selection;
+pub mod tags;
 pub mod tilemap;
 pub mod tools;
 pub mod transform;
 
 pub use reference::ReferenceImage;
 pub use selection::{Clip, Selection};
+pub use tags::{AnimationTag, TagDirection};
 
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +25,7 @@ pub use document::{
 pub use history::{History, MAX_HISTORY};
 pub use layer::{blend_over, Frame, Layer};
 pub use palette::{parse_hex_color, Palette, PaletteFormat, RgbaColor};
-pub use tools::{bresenham_line, sample_eyedropper, ToolController, ToolKind};
+pub use tools::{bresenham_line, brush_bounds, brush_offsets, sample_eyedropper, ToolController, ToolKind};
 pub use transform::Transform;
 
 pub type SharedStudioState = Arc<Mutex<StudioState>>;
@@ -34,6 +36,13 @@ pub struct StudioState {
     pub doc: CanvasDocument,
     pub history: History,
     pub primary_color: RgbaColor,
+    pub secondary_color: RgbaColor,
+    pub brush_size: u32,
+    pub brush_circle: bool,
+    pub pixel_perfect: bool,
+    pub alpha_lock: bool,
+    pub bucket_contiguous: bool,
+    pub shape_filled: bool,
     pub revision: u64,
     pub last_mcp_tool: Option<String>,
     /// Locked reference image drawn under the canvas; not saved or exported.
@@ -51,6 +60,11 @@ pub struct StudioState {
     /// Symmetry brush: strokes are mirrored across the canvas center (not saved).
     pub mirror_x: bool,
     pub mirror_y: bool,
+    /// Isometric mode: 2:1 diamond grid overlay, and Shift snaps lines to
+    /// 2:1 iso angles instead of 45 degrees (not saved).
+    pub iso: bool,
+    /// Width of one iso tile in pixels; its height is half of this.
+    pub iso_tile_w: u32,
 }
 
 impl Default for StudioState {
@@ -59,6 +73,13 @@ impl Default for StudioState {
             doc: CanvasDocument::default(),
             history: History::new(),
             primary_color: RgbaColor::BLACK,
+            secondary_color: RgbaColor::WHITE,
+            brush_size: 1,
+            brush_circle: false,
+            pixel_perfect: false,
+            alpha_lock: false,
+            bucket_contiguous: true,
+            shape_filled: false,
             revision: 0,
             last_mcp_tool: None,
             reference: None,
@@ -69,6 +90,8 @@ impl Default for StudioState {
             active_terrain: None,
             mirror_x: false,
             mirror_y: false,
+            iso: false,
+            iso_tile_w: 16,
         }
     }
 }
@@ -76,6 +99,14 @@ impl Default for StudioState {
 impl StudioState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn swap_colors(&mut self) {
+        std::mem::swap(&mut self.primary_color, &mut self.secondary_color);
+    }
+
+    pub fn set_brush_size(&mut self, size: u32) {
+        self.brush_size = size.clamp(1, 8);
     }
 
     /// The value a tile brush stamps: tile id plus flip/rotate flags.
@@ -226,6 +257,30 @@ impl StudioState {
         Ok(message)
     }
 
+    pub fn apply_move_layer(&mut self, delta: isize) -> Result<(), String> {
+        let snapshot = self.doc.clone();
+        self.doc.move_layer(delta)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_duplicate_layer(&mut self) -> Result<String, String> {
+        let snapshot = self.doc.clone();
+        let msg = self.doc.duplicate_layer()?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(msg)
+    }
+
+    pub fn apply_merge_layer_down(&mut self) -> Result<String, String> {
+        let snapshot = self.doc.clone();
+        let msg = self.doc.merge_layer_down()?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(msg)
+    }
+
     pub fn apply_add_frame(&mut self) {
         let snapshot = self.doc.clone();
         self.doc.add_frame();
@@ -257,9 +312,36 @@ impl StudioState {
         Ok(())
     }
 
+    pub fn apply_move_frame(&mut self, delta: isize) -> Result<(), String> {
+        let snapshot = self.doc.clone();
+        self.doc.move_frame(delta)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
     pub fn apply_set_fps(&mut self, fps: u32) {
         self.doc.set_fps(fps);
         self.revision += 1;
+    }
+
+    /// Run a non-pixel document change (tags, frame timing) as one undo step.
+    pub fn apply_doc_change<F>(&mut self, f: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut CanvasDocument) -> Result<(), String>,
+    {
+        let snapshot = self.doc.clone();
+        match f(&mut self.doc) {
+            Ok(()) => {
+                self.history.push(snapshot);
+                self.revision += 1;
+                Ok(())
+            }
+            Err(e) => {
+                self.doc = snapshot;
+                Err(e)
+            }
+        }
     }
 
     /// Run an edit as one undo step. `f` returns how many pixels changed;

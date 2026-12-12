@@ -1,12 +1,7 @@
 //! Top menu bar with drop-down menus.
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect};
-use super::skin::{
-    COL_ACCENT_GOLD, COL_BTN_DISABLED_TEXT, COL_OUTLINE, COL_PANEL_FACE, COL_PANEL_HI, COL_PANEL_SH,
-    COL_TEXT, COL_TEXT_DARK, COL_TEXT_DIM, COL_TITLEBAR_BG,
-};
-use super::pixui::SimpleKey;
+use super::pixui::{PixUi, Rect, SimpleKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
@@ -58,6 +53,10 @@ pub enum MenuAction {
     TfCustom,
     ToggleMirrorX,
     ToggleMirrorY,
+    ToggleIso,
+    IsoTile8,
+    IsoTile16,
+    IsoTile32,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -80,6 +79,8 @@ pub struct MenuContext {
     pub can_transform: bool,
     pub mirror_x: bool,
     pub mirror_y: bool,
+    pub iso: bool,
+    pub iso_tile_w: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -207,6 +208,12 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 check("Pixel Grid", "", ToggleGrid, e, c.grid),
                 check("Onion Skin", "", ToggleOnion, e, c.onion),
+                Entry::Sep,
+                check("Isometric Mode", "K", ToggleIso, e, c.iso),
+                check("Iso Tile 8x4", "", IsoTile8, e, c.iso_tile_w == 8),
+                check("Iso Tile 16x8", "", IsoTile16, e, c.iso_tile_w == 16),
+                check("Iso Tile 32x16", "", IsoTile32, e, c.iso_tile_w == 32),
+                Entry::Sep,
                 item("Zoom In", "", ZoomIn, e),
                 item("Zoom Out", "", ZoomOut, e),
                 item("Fit to Window", "", FitView, e),
@@ -223,10 +230,11 @@ const ITEM_H: i32 = 12;
 /// drop-down sits on top; while a menu is open the rest of the UI should be
 /// drawn with `modal_blocking = true`.
 pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &MenuContext) -> Option<MenuAction> {
+    let th = ui.theme();
     let menus = menus(ctx);
-    ui.buf.fill_rect(rect, COL_PANEL_FACE);
-    ui.buf.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1), COL_PANEL_HI);
-    ui.buf.fill_rect(Rect::new(rect.x, rect.bottom() - 1, rect.w, 1), COL_OUTLINE);
+    ui.buf.fill_rect(rect, th.panel_face);
+    ui.buf.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1), th.panel_hi);
+    ui.buf.fill_rect(Rect::new(rect.x, rect.bottom() - 1, rect.w, 1), th.outline);
 
     let mut headers = Vec::new();
     let mut x = rect.x + 3;
@@ -248,11 +256,11 @@ pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &M
         }
         let open = st.open == Some(i);
         if open {
-            ui.buf.fill_rect(*h, COL_ACCENT_GOLD);
+            ui.buf.fill_rect(*h, th.accent);
         } else if hov {
-            ui.buf.fill_rect(*h, COL_PANEL_HI);
+            ui.buf.fill_rect(*h, th.panel_hi);
         }
-        let col = if open { COL_TEXT_DARK } else { COL_TEXT };
+        let col = if open { th.text_dark } else { th.text };
         ui.buf.draw_text(h.x + 5, h.y + (h.h - GLYPH_H) / 2, menus[i].0, col);
     }
 
@@ -273,34 +281,34 @@ pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &M
         let drop = Rect::new(headers[i].x, rect.bottom(), w, h);
 
         ui.buf.fill_rect(Rect::new(drop.x + 2, drop.y + 2, drop.w, drop.h), RgbaShadow::COLOR);
-        ui.buf.fill_rect(drop, COL_PANEL_FACE);
-        ui.buf.stroke_rect(drop, COL_OUTLINE);
-        ui.buf.fill_rect(Rect::new(drop.x + 1, drop.y + 1, drop.w - 2, 1), COL_PANEL_HI);
+        ui.buf.fill_rect(drop, th.panel_face);
+        ui.buf.stroke_rect(drop, th.outline);
+        ui.buf.fill_rect(Rect::new(drop.x + 1, drop.y + 1, drop.w - 2, 1), th.panel_hi);
 
         let mut y = drop.y + 2;
         for e in entries {
             match e {
                 Entry::Sep => {
-                    ui.buf.fill_rect(Rect::new(drop.x + 4, y + 2, drop.w - 8, 1), COL_PANEL_SH);
+                    ui.buf.fill_rect(Rect::new(drop.x + 4, y + 2, drop.w - 8, 1), th.panel_sh);
                     y += 5;
                 }
                 Entry::Item(it) => {
                     let r = Rect::new(drop.x + 2, y, drop.w - 4, ITEM_H);
                     let hov = it.enabled && ui.hovered(r);
                     if hov {
-                        ui.buf.fill_rect(r, COL_TITLEBAR_BG);
+                        ui.buf.fill_rect(r, th.titlebar_bg);
                         if ui.input.left_pressed {
                             action = Some(it.action);
                         }
                     }
                     let (col, dim) = if !it.enabled {
-                        (COL_BTN_DISABLED_TEXT, COL_BTN_DISABLED_TEXT)
+                        (th.btn_disabled_text, th.btn_disabled_text)
                     } else {
-                        (COL_TEXT, if hov { COL_TEXT } else { COL_TEXT_DIM })
+                        (th.text, if hov { th.text } else { th.text_dim })
                     };
                     let ty = y + (ITEM_H - GLYPH_H) / 2;
                     if it.checked == Some(true) {
-                        ui.buf.fill_rect(Rect::new(r.x + 3, ty + 2, 4, 4), COL_ACCENT_GOLD);
+                        ui.buf.fill_rect(Rect::new(r.x + 3, ty + 2, 4, 4), th.accent);
                     }
                     ui.buf.draw_text(r.x + 12, ty, it.label, col);
                     if !it.shortcut.is_empty() {

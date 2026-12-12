@@ -2,7 +2,7 @@ use crate::canvas::SharedStudioState;
 
 use super::menu_bar::MenuAction;
 use super::pixui::{PixUi, Rect};
-use super::skin::{IconKind, COL_ACCENT_GOLD};
+use super::skin::IconKind;
 
 pub fn show_palette_panel(
     ui: &mut PixUi<'_>,
@@ -18,8 +18,7 @@ pub fn show_palette_panel(
         (guard.doc.palette.colors.clone(), guard.primary_color)
     };
 
-    ui.buf
-        .draw_text_shadow(rect.x + 6, rect.y + 6, "PALETTE", COL_ACCENT_GOLD);
+    ui.section_header(rect.x + 6, rect.y + 6, rect.w - 12, "PALETTE");
 
     let btn_y = rect.y + 17;
     let half_w = (rect.w - 14) / 2;
@@ -92,7 +91,8 @@ pub fn show_palette_panel(
     let prev_clip = ui.buf.clip_rect();
     ui.buf.set_clip(inner.intersect(prev_clip));
 
-    let mut select_color = None;
+    let mut select_primary = None;
+    let mut select_secondary = None;
     let mut remove_idx = None;
 
     for (idx, &color) in colors.iter().enumerate() {
@@ -108,9 +108,13 @@ pub fn show_palette_panel(
         ui.draw_color_swatch(swatch_rect, color, is_active);
 
         if ui.hovered(swatch_rect) {
-            ui.set_tooltip(format!("{}\nLMB: pick | RMB: del", color.to_hex()));
+            ui.set_tooltip(format!("{}\nLMB: primary | Shift+LMB: secondary | RMB: del", color.to_hex()));
             if ui.input.left_pressed {
-                select_color = Some(color);
+                if ui.input.shift {
+                    select_secondary = Some(color);
+                } else {
+                    select_primary = Some(color);
+                }
             } else if ui.input.right_pressed && colors.len() > 1 {
                 remove_idx = Some(idx);
             }
@@ -119,10 +123,13 @@ pub fn show_palette_panel(
 
     ui.buf.set_clip(prev_clip);
 
-    if select_color.is_some() || remove_idx.is_some() {
+    if select_primary.is_some() || select_secondary.is_some() || remove_idx.is_some() {
         let mut guard = shared_state.lock().expect("studio state lock");
-        if let Some(c) = select_color {
+        if let Some(c) = select_primary {
             guard.primary_color = c;
+        }
+        if let Some(c) = select_secondary {
+            guard.secondary_color = c;
         }
         if let Some(idx) = remove_idx {
             let _ = guard.apply_remove_palette_color(idx);

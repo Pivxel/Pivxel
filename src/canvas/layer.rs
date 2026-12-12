@@ -71,6 +71,9 @@ impl Layer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
     pub layers: Vec<Layer>,
+    /// Overrides 1/FPS for this frame, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
 }
 
 // Porter-Duff source-over compositing for straight RGBA colors.

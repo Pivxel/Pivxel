@@ -1,6 +1,3 @@
-//! Pixel-art cleanliness checks. Works on a flat RGBA buffer so it can run on
-//! a single layer or a composited frame.
-
 use std::collections::HashMap;
 
 use serde::Serialize;
@@ -74,11 +71,6 @@ pub fn lint(pixels: &[RgbaColor], w: u32, h: u32, opts: &LintOptions) -> LintRep
                     push(&mut issues, "speck", x, y, c, format!("single pixel inside a {} area", first.to_hex()));
                 }
             }
-
-            // Doubled corner ("L" step in a 1px line). P has a horizontal arm H and
-            // a vertical arm V that touch diagonally, the pixel between them is
-            // empty (so it's a line, not a filled area) and at least one arm turns
-            // away instead of running straight (so it's a staircase, not a box corner).
             let same = |dx: i32, dy: i32| at(x + dx, y + dy) == Some(c);
             let same_n = N8.iter().filter(|&&(dx, dy)| same(dx, dy)).count();
             if same_n <= 3 {

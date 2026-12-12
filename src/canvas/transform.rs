@@ -13,7 +13,6 @@ pub enum Transform {
     FlipV,
     /// Rotate by this many degrees, clockwise. Grows the box to fit.
     Rotate(f32),
-    /// Resize to exactly this size.
     ScaleTo(u32, u32),
 }
 

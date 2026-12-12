@@ -123,17 +123,31 @@ pub fn render_sprite_sheet(
     scale: u32,
     columns: Option<u32>,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    let all: Vec<usize> = (0..doc.frames.len()).collect();
+    render_sprite_sheet_frames(doc, &all, scale, columns)
+}
+
+/// Sprite sheet of the given frames, in order, laid out left to right then down.
+pub fn render_sprite_sheet_frames(
+    doc: &CanvasDocument,
+    frame_list: &[usize],
+    scale: u32,
+    columns: Option<u32>,
+) -> Result<(u32, u32, Vec<u8>), String> {
     if scale == 0 {
         return Err("Scale factor must be >= 1".to_string());
     }
     if columns == Some(0) {
         return Err("Sprite sheet columns must be >= 1".to_string());
     }
-    if doc.frames.is_empty() {
-        return Err("Document has no frames".to_string());
+    if frame_list.is_empty() {
+        return Err("No frames to export".to_string());
+    }
+    if let Some(&bad) = frame_list.iter().find(|&&f| f >= doc.frames.len()) {
+        return Err(format!("Frame index {} out of range (0..{})", bad, doc.frames.len()));
     }
 
-    let frame_count = u32::try_from(doc.frames.len())
+    let frame_count = u32::try_from(frame_list.len())
         .map_err(|_| "Frame count overflow".to_string())?;
     let cols = columns.unwrap_or(frame_count);
     let rows = frame_count.div_ceil(cols);
@@ -167,8 +181,8 @@ pub fn render_sprite_sheet(
     let cell_row_bytes = (fw_scaled as usize) * 4;
     let sheet_row_bytes = (sheet_w as usize) * 4;
 
-    for idx in 0..doc.frames.len() {
-        let composited = doc.composite_frame(idx)?;
+    for (idx, &frame) in frame_list.iter().enumerate() {
+        let composited = doc.composite_frame(frame)?;
         let (_, _, frame_rgba) = scale_nearest(&composited, doc.width, doc.height, scale)?;
 
         let col = (idx as u32) % cols;
@@ -230,16 +244,31 @@ pub fn gif_delay_cs(fps: u32) -> u16 {
     ((100.0 / fps.max(1) as f64).round() as u16).max(2)
 }
 
+/// Milliseconds to GIF centiseconds (browsers ignore delays below 2).
+pub fn ms_to_gif_cs(ms: u32) -> u16 {
+    ((ms as f64 / 10.0).round() as u32).clamp(2, u16::MAX as u32) as u16
+}
+
 /// Encode every frame as a looping animated GIF. Pixel art keeps its exact
 /// colors (no dithering) as long as it uses at most 255 colors; pixels below
 /// 50% alpha become transparent because GIF has 1-bit transparency.
 pub fn export_gif_bytes(doc: &CanvasDocument, scale: u32) -> Result<(Vec<u8>, GifInfo), String> {
-    if doc.frames.is_empty() {
-        return Err("Document has no frames".into());
+    let all: Vec<usize> = (0..doc.frames.len()).collect();
+    export_gif_frames_bytes(doc, &all, scale)
+}
+
+/// GIF of the given frames in play order (a frame may repeat, e.g. ping-pong).
+/// Each frame keeps its own duration.
+pub fn export_gif_frames_bytes(doc: &CanvasDocument, frame_list: &[usize], scale: u32) -> Result<(Vec<u8>, GifInfo), String> {
+    if frame_list.is_empty() {
+        return Err("No frames to export".into());
     }
-    let mut frames = Vec::with_capacity(doc.frames.len());
+    if let Some(&bad) = frame_list.iter().find(|&&f| f >= doc.frames.len()) {
+        return Err(format!("Frame index {} out of range (0..{})", bad, doc.frames.len()));
+    }
+    let mut frames = Vec::with_capacity(frame_list.len());
     let (mut out_w, mut out_h) = (0, 0);
-    for i in 0..doc.frames.len() {
+    for &i in frame_list {
         let comp = doc.composite_frame(i)?;
         let (w, h, rgba) = scale_nearest(&comp, doc.width, doc.height, scale)?;
         out_w = w;
@@ -274,7 +303,7 @@ pub fn export_gif_bytes(doc: &CanvasDocument, scale: u32) -> Result<(Vec<u8>, Gi
         }
     }
 
-    let delay = gif_delay_cs(doc.fps);
+    let delays: Vec<u16> = frame_list.iter().map(|&f| ms_to_gif_cs(doc.frame_duration_ms(f))).collect();
     let mut bytes = Vec::new();
     {
         let global: &[u8] = if exact { &palette } else { &[] };
@@ -282,7 +311,7 @@ pub fn export_gif_bytes(doc: &CanvasDocument, scale: u32) -> Result<(Vec<u8>, Gi
             .map_err(|e| format!("GIF encoding failed: {}", e))?;
         enc.set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("GIF encoding failed: {}", e))?;
-        for rgba in &frames {
+        for (rgba, &delay) in frames.iter().zip(&delays) {
             let mut frame = if exact {
                 let indices: Vec<u8> = rgba
                     .chunks_exact(4)
@@ -313,13 +342,18 @@ pub fn export_gif_bytes(doc: &CanvasDocument, scale: u32) -> Result<(Vec<u8>, Gi
         frames: frames.len(),
         colors: if exact { lookup.len() } else { 256 },
         exact_colors: exact,
-        delay_cs: delay,
+        delay_cs: delays[0],
     };
     Ok((bytes, info))
 }
 
 pub fn export_gif_file(doc: &CanvasDocument, scale: u32, path: &Path) -> Result<GifInfo, String> {
-    let (bytes, info) = export_gif_bytes(doc, scale)?;
+    let all: Vec<usize> = (0..doc.frames.len()).collect();
+    export_gif_frames_file(doc, &all, scale, path)
+}
+
+pub fn export_gif_frames_file(doc: &CanvasDocument, frame_list: &[usize], scale: u32, path: &Path) -> Result<GifInfo, String> {
+    let (bytes, info) = export_gif_frames_bytes(doc, frame_list, scale)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -453,6 +487,169 @@ pub fn parse_hotspot(s: &str) -> Option<(u32, u32)> {
         return None;
     }
     Some((x, y))
+}
+
+/// Which frames an export covers: all of them, or one tag's.
+/// Returns (sheet order, play order).
+pub fn export_frames(doc: &CanvasDocument, tag: Option<&str>) -> Result<(Vec<usize>, Vec<usize>), String> {
+    match tag {
+        None => {
+            let all: Vec<usize> = (0..doc.frames.len()).collect();
+            Ok((all.clone(), all))
+        }
+        Some(name) => {
+            let t = doc.tag(name)?;
+            Ok((t.range(), t.play_order()))
+        }
+    }
+}
+
+/// Sprite-sheet metadata in Aseprite's "array" JSON layout, which Godot,
+/// Unity, Phaser and most engines' importers already read. Tags whose frames
+/// are all in the sheet are listed with sheet-relative indices.
+pub fn sprite_sheet_json(
+    doc: &CanvasDocument,
+    frame_list: &[usize],
+    scale: u32,
+    columns: Option<u32>,
+    image_name: &str,
+) -> serde_json::Value {
+    use serde_json::json;
+    let n = frame_list.len().max(1) as u32;
+    let cols = columns.unwrap_or(n).max(1);
+    let rows = n.div_ceil(cols);
+    let (fw, fh) = (doc.width * scale, doc.height * scale);
+    let stem = Path::new(image_name).file_stem().and_then(|s| s.to_str()).unwrap_or("sprite");
+    let frames: Vec<_> = frame_list
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| {
+            let (x, y) = ((i as u32 % cols) * fw, (i as u32 / cols) * fh);
+            json!({
+                "filename": format!("{} {}", stem, f),
+                "frame": { "x": x, "y": y, "w": fw, "h": fh },
+                "rotated": false,
+                "trimmed": false,
+                "spriteSourceSize": { "x": 0, "y": 0, "w": fw, "h": fh },
+                "sourceSize": { "w": fw, "h": fh },
+                "duration": doc.frame_duration_ms(f)
+            })
+        })
+        .collect();
+    let pos = |f: usize| frame_list.iter().position(|&x| x == f);
+    let tags: Vec<_> = doc
+        .tags
+        .iter()
+        .filter(|t| (t.from..=t.to).all(|f| pos(f).is_some()))
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "from": pos(t.from).unwrap_or(0),
+                "to": pos(t.to).unwrap_or(0),
+                "direction": t.direction.aseprite_name()
+            })
+        })
+        .collect();
+    json!({
+        "frames": frames,
+        "meta": {
+            "app": "Pivxel",
+            "version": env!("CARGO_PKG_VERSION"),
+            "image": image_name,
+            "format": "RGBA8888",
+            "size": { "w": cols * fw, "h": rows * fh },
+            "scale": scale.to_string(),
+            "frameTags": tags
+        }
+    })
+}
+
+/// Write a sheet PNG of `frame_list` and, if asked, its JSON next to it
+/// (same name, .json). Returns the JSON path when one was written.
+pub fn export_sprite_sheet_frames_file(
+    doc: &CanvasDocument,
+    frame_list: &[usize],
+    scale: u32,
+    columns: Option<u32>,
+    path: &Path,
+    with_json: bool,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let (w, h, rgba) = render_sprite_sheet_frames(doc, frame_list, scale, columns)?;
+    let bytes = encode_rgba_png(w, h, &rgba)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("Failed to write sprite sheet PNG: {}", e))?;
+    if !with_json {
+        return Ok(None);
+    }
+    let image_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("sheet.png");
+    let meta = sprite_sheet_json(doc, frame_list, scale, columns, image_name);
+    let json_path = path.with_extension("json");
+    let text = serde_json::to_string_pretty(&meta).map_err(|e| format!("JSON encoding failed: {}", e))?;
+    std::fs::write(&json_path, text).map_err(|e| format!("Failed to write sprite sheet JSON: {}", e))?;
+    Ok(Some(json_path))
+}
+
+#[cfg(test)]
+mod tag_export_tests {
+    use super::*;
+    use crate::canvas::TagDirection;
+
+    fn tagged_doc() -> CanvasDocument {
+        let mut doc = CanvasDocument::new_canvas(2, 2, RgbaColor::TRANSPARENT).unwrap();
+        for _ in 0..4 {
+            doc.add_frame();
+        }
+        doc.set_tag("idle", 0, 1, TagDirection::Forward).unwrap();
+        doc.set_tag("walk", 2, 4, TagDirection::PingPong).unwrap();
+        doc.set_frame_duration(3, Some(200)).unwrap();
+        doc.set_fps(10);
+        doc
+    }
+
+    #[test]
+    fn tag_selects_sheet_and_play_frames() {
+        let doc = tagged_doc();
+        let (sheet, play) = export_frames(&doc, Some("walk")).unwrap();
+        assert_eq!(sheet, vec![2, 3, 4]);
+        assert_eq!(play, vec![2, 3, 4, 3]);
+        assert!(export_frames(&doc, Some("run")).is_err());
+        assert_eq!(export_frames(&doc, None).unwrap().0.len(), 5);
+    }
+
+    #[test]
+    fn sheet_json_has_rects_durations_and_relative_tags() {
+        let doc = tagged_doc();
+        let v = sprite_sheet_json(&doc, &[2, 3, 4], 2, Some(2), "walk.png");
+        assert_eq!(v["frames"].as_array().unwrap().len(), 3);
+        assert_eq!(v["frames"][1]["frame"]["x"], 4);
+        assert_eq!(v["frames"][2]["frame"]["y"], 4);
+        assert_eq!(v["frames"][0]["duration"], 100);
+        assert_eq!(v["frames"][1]["duration"], 200);
+        assert_eq!(v["meta"]["size"]["w"], 8);
+        let tags = v["meta"]["frameTags"].as_array().unwrap();
+        assert_eq!(tags.len(), 1, "idle is not in this sheet");
+        assert_eq!(tags[0]["name"], "walk");
+        assert_eq!((tags[0]["from"].as_u64(), tags[0]["to"].as_u64()), (Some(0), Some(2)));
+        assert_eq!(tags[0]["direction"], "pingpong");
+    }
+
+    #[test]
+    fn gif_uses_per_frame_durations_and_play_order() {
+        let doc = tagged_doc();
+        let (_, play) = export_frames(&doc, Some("walk")).unwrap();
+        let (bytes, info) = export_gif_frames_bytes(&doc, &play, 1).unwrap();
+        assert_eq!(info.frames, 4);
+        let mut dec = gif::DecodeOptions::new().read_info(std::io::Cursor::new(bytes)).unwrap();
+        let mut delays = Vec::new();
+        while let Some(f) = dec.read_next_frame().unwrap() {
+            delays.push(f.delay);
+        }
+        assert_eq!(delays, vec![10, 20, 10, 20]);
+    }
 }
 
 #[cfg(test)]

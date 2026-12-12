@@ -2128,13 +2128,14 @@ dependencies = [
 
 [[package]]
 name = "pivxel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "axum",
  "clap",
  "gif",
  "image",
+ "miniz_oxide 0.8.9",
  "rfd",
  "serde",
  "serde_json",
@@ -2143,6 +2144,18 @@ dependencies = [
  "ureq",
  "wgpu",
  "winit",
+ "winresource",
+]
+
+[[package]]
+name = "pivxel-cli"
+version = "0.3.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap",
+ "pivxel",
+ "serde_json",
  "winresource",
 ]
 

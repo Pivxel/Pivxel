@@ -7,7 +7,7 @@ use crate::canvas::{bresenham_line, RgbaColor, SharedStudioState, ToolController
 
 use super::font::{measure_text, GLYPH_H};
 use super::pixui::{PixUi, Rect, SimpleKey};
-use super::skin::{IconKind, COL_ACCENT_GOLD, COL_OUTLINE, COL_STATUS_ERR, COL_TEXT, COL_TEXT_DIM};
+use super::skin::IconKind;
 
 const CHECK_A: RgbaColor = RgbaColor::new(150, 146, 160, 255);
 const CHECK_B: RgbaColor = RgbaColor::new(112, 108, 124, 255);
@@ -50,8 +50,9 @@ pub fn show_tileset_panel(
             None => return,
         }
     };
+    let th = ui.theme();
     let title = format!("TILES {}x{}", ts.tile_w, ts.tile_h);
-    ui.buf.draw_text_shadow(rect.x + 6, rect.y + 6, &title, COL_ACCENT_GOLD);
+    ui.section_header(rect.x + 6, rect.y + 6, rect.w - 12, &title);
 
     // New / Edit / Dup / Del
     let by = rect.y + 17;
@@ -183,8 +184,8 @@ pub fn show_tileset_panel(
     let prev = ui.buf.clip_rect();
     ui.buf.set_clip(inner.intersect(prev));
     if ts.tiles.is_empty() {
-        ui.buf.draw_text(inner.x + 2, inner.y + 2, "No tiles yet.", COL_TEXT_DIM);
-        ui.buf.draw_text(inner.x + 2, inner.y + 12, "Press New.", COL_TEXT_DIM);
+        ui.buf.draw_text(inner.x + 2, inner.y + 2, "No tiles yet.", th.text_dim);
+        ui.buf.draw_text(inner.x + 2, inner.y + 12, "Press New.", th.text_dim);
     }
     let mut pick = None;
     for (i, px) in ts.tiles.iter().enumerate() {
@@ -200,10 +201,10 @@ pub fn show_tileset_panel(
         }
         draw_tile(ui, r, &ts, px);
         if ts.anim(id).is_some() {
-            ui.buf.fill_rect(Rect::new(r.right() - 4, r.y + 1, 3, 3), COL_ACCENT_GOLD);
+            ui.buf.fill_rect(Rect::new(r.right() - 4, r.y + 1, 3, 3), th.accent);
         }
         if id == active {
-            ui.buf.stroke_rect(Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2), COL_ACCENT_GOLD);
+            ui.buf.stroke_rect(Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2), th.accent);
         }
         if ui.hovered(r) {
             ui.set_tooltip(format!("Tile {}\nClick: paint with it\nDouble-click: edit", id));
@@ -290,8 +291,9 @@ pub fn show_tile_editor(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut
     }
 
     // Pixel grid
+    let theme = ui.theme();
     let grid = Rect::new(win.x + (mw - gw) / 2, title_r.bottom() + 4, gw, gh);
-    ui.buf.stroke_rect(Rect::new(grid.x - 1, grid.y - 1, grid.w + 2, grid.h + 2), COL_OUTLINE);
+    ui.buf.stroke_rect(Rect::new(grid.x - 1, grid.y - 1, grid.w + 2, grid.h + 2), theme.outline);
     let px = ts.tiles[st.tile as usize - 1].clone();
     for ty in 0..th {
         for tx in 0..tw {
@@ -319,7 +321,7 @@ pub fn show_tile_editor(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut
     let over = ui.hovered(grid);
     if over {
         let (hx, hy) = ((ui.input.mouse_x - grid.x) / zoom, (ui.input.mouse_y - grid.y) / zoom);
-        ui.buf.stroke_rect(Rect::new(grid.x + hx * zoom, grid.y + hy * zoom, zoom, zoom), COL_ACCENT_GOLD);
+        ui.buf.stroke_rect(Rect::new(grid.x + hx * zoom, grid.y + hy * zoom, zoom, zoom), theme.accent);
     }
     if !painting {
         st.last_px = None;
@@ -363,7 +365,7 @@ pub fn show_tile_editor(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut
         }
     }
     y += pal_rows * (sw + 2) + 6;
-    ui.buf.draw_text(win.x + 8, y, "LMB paint  RMB erase  Alt pick", COL_TEXT_DIM);
+    ui.buf.draw_text(win.x + 8, y, "LMB paint  RMB erase  Alt pick", theme.text_dim);
 
     // Prev / Next / Done
     let by = win.bottom() - 22;
@@ -426,12 +428,13 @@ pub fn show_tilemap_modal(
         st.open = false;
         return None;
     }
+    let th = ui.theme();
     let left = win.x + 8;
     let mut y = title_r.bottom() + 8;
-    ui.buf.draw_text(left, y + 4, "Tile size", COL_TEXT);
+    ui.buf.draw_text(left, y + 4, "Tile size", th.text);
     match fixed {
         Some((w, h)) => {
-            ui.buf.draw_text(left + measure_text("Tile size") + 8, y + 4, &format!("{}x{} (this sprite's tileset)", w, h), COL_TEXT_DIM);
+            ui.buf.draw_text(left + measure_text("Tile size") + 8, y + 4, &format!("{}x{} (this sprite's tileset)", w, h), th.text_dim);
         }
         None => {
             let mut bx = left + measure_text("Tile size") + 8;
@@ -451,10 +454,10 @@ pub fn show_tilemap_modal(
     } else {
         "Paint tiles with Pencil, Eraser, Line, Rect, Fill."
     };
-    ui.buf.draw_text(left, y, note, COL_TEXT_DIM);
+    ui.buf.draw_text(left, y, note, th.text_dim);
     y += GLYPH_H + 4;
     if let Some(e) = &st.error {
-        ui.buf.draw_text(left, y, e, COL_STATUS_ERR);
+        ui.buf.draw_text(left, y, e, th.status_err);
     }
 
     let by = win.bottom() - 22;
@@ -531,7 +534,7 @@ fn tile_picker(ui: &mut PixUi<'_>, area: Rect, ts: &Tileset, highlight: &[u32]) 
         }
         draw_tile(ui, r, ts, px);
         if highlight.contains(&id) {
-            ui.buf.stroke_rect(Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2), COL_ACCENT_GOLD);
+            ui.buf.stroke_rect(Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2), ui.theme().accent);
         }
         if ui.hovered(r) {
             ui.set_tooltip(format!("Tile {}", id));
@@ -609,7 +612,7 @@ pub fn show_terrain_modal(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &m
             draw_tile(ui, r.inset(1), &ts, px);
         }
         // Gold ticks on the sides that connect to the same terrain.
-        let gold = COL_ACCENT_GOLD;
+        let gold = ui.theme().accent;
         let mid = |a: i32, len: i32| a + (len - 6) / 2;
         if mask & SIDE_N != 0 { ui.buf.fill_rect(Rect::new(mid(r.x, r.w), r.y, 6, 2), gold); }
         if mask & SIDE_S != 0 { ui.buf.fill_rect(Rect::new(mid(r.x, r.w), r.bottom() - 2, 6, 2), gold); }
@@ -633,8 +636,9 @@ pub fn show_terrain_modal(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &m
         assign = Some((st.slot, id));
     }
     let hy = top + body_h + 8;
-    ui.buf.draw_text(win.x + 8, hy, "Pick a slot, then its tile. Gold marks", COL_TEXT_DIM);
-    ui.buf.draw_text(win.x + 8, hy + GLYPH_H + 2, "show the sides that touch the same terrain.", COL_TEXT_DIM);
+    let th = ui.theme();
+    ui.buf.draw_text(win.x + 8, hy, "Pick a slot, then its tile. Gold marks", th.text_dim);
+    ui.buf.draw_text(win.x + 8, hy + GLYPH_H + 2, "show the sides that touch the same terrain.", th.text_dim);
 
     if let Some((i, id)) = assign {
         let mut guard = shared.lock().expect("studio state lock");
@@ -733,7 +737,7 @@ pub fn show_anim_modal(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut 
             draw_tile(ui, r, &ts, px);
         }
         if *f == shown {
-            ui.buf.stroke_rect(Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2), COL_ACCENT_GOLD);
+            ui.buf.stroke_rect(Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2), ui.theme().accent);
         }
         if ui.hovered(r) {
             ui.set_tooltip(format!("Frame {}: tile {}\nRMB: remove", i + 1, f));
@@ -746,13 +750,14 @@ pub fn show_anim_modal(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut 
     y += 48;
 
     // Speed
-    ui.buf.draw_text(left, y + 4, "Speed", COL_TEXT);
+    let th = ui.theme();
+    ui.buf.draw_text(left, y + 4, "Speed", th.text);
     let mut new_ms = ms;
     if ui.button(Rect::new(left + 36, y, 15, 15), "-", None, false, ms > 50, None) {
         new_ms = ms.saturating_sub(50).max(50);
     }
     let label = format!("{} ms", ms);
-    ui.buf.draw_text(left + 56, y + 4, &label, COL_TEXT);
+    ui.buf.draw_text(left + 56, y + 4, &label, th.text);
     if ui.button(Rect::new(left + 56 + measure_text("0000 ms") + 4, y, 15, 15), "+", None, false, ms < 2000, None) {
         new_ms = (ms + 50).min(2000);
     }
@@ -764,7 +769,7 @@ pub fn show_anim_modal(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut 
         changed = true;
     }
     y += pick_rows * 18 + 6;
-    ui.buf.draw_text(left, y, "Click tiles to add frames. RMB a frame to remove.", COL_TEXT_DIM);
+    ui.buf.draw_text(left, y, "Click tiles to add frames. RMB a frame to remove.", th.text_dim);
 
     let by = win.bottom() - 22;
     let clear = ui.button(Rect::new(left, by, 60, 16), "Clear", None, false, ts.anim(st.tile).is_some(), Some("Stop animating this tile"));

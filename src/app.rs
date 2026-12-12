@@ -25,7 +25,7 @@ use crate::ui::layers_panel::show_layers_panel;
 use crate::ui::palette_panel::show_palette_panel;
 use crate::ui::pixui::{InputState, PixUi, PixelBuffer, Rect, SimpleKey, TextEditState};
 use crate::ui::renderer::{PresentOutcome, WgpuBlitter};
-use crate::ui::skin::{SkinAtlas, COL_WORKSPACE_BG};
+use crate::ui::skin::SkinAtlas;
 use crate::ui::status_bar::show_status_bar;
 use crate::ui::timeline_panel::{advance_playback, show_timeline_panel};
 use crate::ui::toolbar::show_toolbar;
@@ -129,6 +129,7 @@ pub struct PivxelApp {
     pub prefs_modal: crate::ui::preferences::PreferencesModalState,
     pub tilemap_modal: crate::ui::tilemap_ui::TilemapModalState,
     pub transform_modal: crate::ui::transform_modal::TransformModalState,
+    pub tag_modal: crate::ui::tag_modal::TagModalState,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
     tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
     pub mcp_status: McpStatus,
@@ -212,6 +213,7 @@ impl PivxelApp {
             prefs_modal: Default::default(),
             tilemap_modal: Default::default(),
             transform_modal: Default::default(),
+            tag_modal: Default::default(),
             tile_dialogs: Default::default(),
             tileset_panel: Default::default(),
             mcp_status,
@@ -390,6 +392,7 @@ impl PivxelApp {
 
     /// Push preference values into the parts of the app that use them.
     fn apply_prefs(&mut self) {
+        self.skin.set_theme(self.prefs.theme);
         self.viewport.look = self.prefs.canvas_look();
         self.ui_scale = self.prefs.ui_scale;
         self.applied_scale = 0;
@@ -441,6 +444,8 @@ impl PivxelApp {
             can_transform: !g.doc.is_tile_layer() && !g.doc.active_layer_ref().locked,
             mirror_x: g.mirror_x,
             mirror_y: g.mirror_y,
+            iso: g.iso,
+            iso_tile_w: g.iso_tile_w,
         }
     }
 
@@ -513,9 +518,10 @@ impl PivxelApp {
             return;
         }
         let mut dlg = rfd::FileDialog::new()
-            .add_filter("Pivxel sprite or PNG", &[project::PROJECT_EXT, "png", "json"])
+            .add_filter("Pivxel sprite, PNG or Aseprite", &[project::PROJECT_EXT, "png", "json", "aseprite", "ase"])
             .add_filter("Pivxel project", &[project::PROJECT_EXT, "json"])
-            .add_filter("PNG image", &["png"]);
+            .add_filter("PNG image", &["png"])
+            .add_filter("Aseprite file", &["aseprite", "ase"]);
         if let Some(d) = start_dir {
             dlg = dlg.set_directory(d);
         }
@@ -526,8 +532,8 @@ impl PivxelApp {
 
     /// Load a sprite into the editor (caller already confirmed discarding).
     pub fn open_path_unchecked(&mut self, path: &Path) {
-        match project::open_any(path) {
-            Ok(doc) => {
+        match project::open_any_with_notes(path) {
+            Ok((doc, notes)) => {
                 self.tool_ctrl.abort_stroke();
                 {
                     let mut g = self.shared_state.lock().expect("studio state lock");
@@ -541,7 +547,11 @@ impl PivxelApp {
                 self.recent.push(path);
                 self.recent.save();
                 self.view = View::Editor;
-                self.set_notice(Ok(format!("Opened {}", project::display_name(Some(path)))));
+                let mut msg = format!("Opened {}", project::display_name(Some(path)));
+                if !notes.is_empty() {
+                    msg.push_str(&format!(" (not imported: {})", notes.join(", ")));
+                }
+                self.set_notice(Ok(msg));
             }
             Err(e) => self.set_notice(Err(e)),
         }
@@ -835,11 +845,25 @@ impl PivxelApp {
                 }
                 g.revision += 1;
             }
+            ToggleIso => {
+                let mut g = state.lock().expect("studio state lock");
+                g.iso = !g.iso;
+            }
+            IsoTile8 | IsoTile16 | IsoTile32 => {
+                let mut g = state.lock().expect("studio state lock");
+                g.iso_tile_w = match action {
+                    IsoTile8 => 8,
+                    IsoTile16 => 16,
+                    _ => 32,
+                };
+                // Picking a tile size implies you want to see the grid.
+                g.iso = true;
+            }
         }
     }
 
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -850,6 +874,8 @@ impl PivxelApp {
                     self.tile_dialogs.close_all();
                     self.tilemap_modal.open = false;
                     self.transform_modal.open = false;
+                    self.tag_modal.open = false;
+                    self.tag_modal.range_anchor = None;
                 }
             }
             return;
@@ -906,13 +932,23 @@ impl PivxelApp {
                             g.tile_flags = transform_flags(g.tile_flags, op, square);
                             g.active_terrain = None;
                             g.revision += 1;
+                        } else if lower == 'x' {
+                            g.swap_colors();
                         }
+                    }
+                    if matches!(lower, '[' | ']') {
+                        let mut g = self.shared_state.lock().expect("studio state lock");
+                        let next = if lower == '[' { g.brush_size.saturating_sub(1) } else { g.brush_size + 1 };
+                        g.set_brush_size(next);
                     }
                     if matches!(lower, 'h' | 'j') {
                         let tile = self.shared_state.lock().expect("studio state lock").doc.is_tile_layer();
                         if !tile {
                             self.perform_menu(if lower == 'h' { MenuAction::ToggleMirrorX } else { MenuAction::ToggleMirrorY });
                         }
+                    }
+                    if lower == 'k' {
+                        self.perform_menu(MenuAction::ToggleIso);
                     }
                     let next_tool = match lower {
                         'b' => Some(ToolKind::Pencil),
@@ -1012,7 +1048,7 @@ impl PivxelApp {
 
     fn render_ui_pass(&mut self) -> (UiConvergenceSnapshot, UiConvergenceSnapshot) {
         self.fb.reset_clip();
-        self.fb.clear(COL_WORKSPACE_BG);
+        self.fb.clear(self.skin.colors.workspace_bg);
 
         let w = self.fb.width as i32;
         let h = self.fb.height as i32;
@@ -1028,10 +1064,11 @@ impl PivxelApp {
         if color_h < 60 {
             color_h = 0;
         }
-        let palette_rect = Rect::new(0, mid_y, LEFT_W, mid_h - color_h);
-        let color_rect = Rect::new(0, mid_y + mid_h - color_h, LEFT_W, color_h);
+        let tools_rect = Rect::new(0, mid_y, TOOLS_W, mid_h);
+        let palette_rect = Rect::new(TOOLS_W, mid_y, LEFT_W, mid_h - color_h);
+        let color_rect = Rect::new(TOOLS_W, mid_y + mid_h - color_h, LEFT_W, color_h);
         let layers_rect = Rect::new(w - RIGHT_W, mid_y, RIGHT_W, mid_h);
-        let canvas_rect = Rect::new(LEFT_W, mid_y, (w - LEFT_W - RIGHT_W).max(16), mid_h);
+        let canvas_rect = Rect::new(CANVAS_X, mid_y, (w - CANVAS_X - RIGHT_W).max(16), mid_h);
         let home_rect = Rect::new(0, TOOLBAR_Y, w, h - TOOLBAR_Y);
 
         let modal_open = self.new_canvas_modal.open
@@ -1039,7 +1076,8 @@ impl PivxelApp {
             || self.prefs_modal.open
             || self.tile_dialogs.any_open()
             || self.tilemap_modal.open
-            || self.transform_modal.open;
+            || self.transform_modal.open
+            || self.tag_modal.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -1120,6 +1158,7 @@ impl PivxelApp {
             };
 
             if editor {
+                crate::ui::toolbar::show_tool_column(&mut ui, tools_rect, &mut self.active_tool);
                 palette_action = show_palette_panel(&mut ui, palette_rect, &self.shared_state, &mut self.palette_scroll);
                 if color_h > 0 {
                     show_color_panel(&mut ui, color_rect, &self.shared_state, &mut self.color_wheel);
@@ -1168,6 +1207,7 @@ impl PivxelApp {
                     &mut self.tool_ctrl,
                     &mut self.playback,
                     &mut self.timeline_scroll,
+                    &mut self.tag_modal,
                 );
                 show_status_bar(
                     &mut ui,
@@ -1206,6 +1246,7 @@ impl PivxelApp {
                 );
                 show_export_modal(&mut ui, &self.shared_state, &mut self.export_modal);
                 crate::ui::transform_modal::show_transform_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.transform_modal);
+                crate::ui::tag_modal::show_tag_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tag_modal);
                 if let Some(p) = crate::ui::preferences::show_preferences_modal(&mut ui, &mut self.prefs_modal) {
                     saved_prefs = Some(p);
                 }
@@ -1269,6 +1310,9 @@ impl PivxelApp {
             self.focused_input = None;
         }
         if !self.transform_modal.open && matches!(self.focused_input, Some("tf_angle" | "tf_w" | "tf_h")) {
+            self.focused_input = None;
+        }
+        if !self.tag_modal.open && self.focused_input.is_some_and(crate::ui::tag_modal::TagModalState::owns_input) {
             self.focused_input = None;
         }
         if !self.prefs_modal.open && self.focused_input == Some("pref_port") {
@@ -1716,8 +1760,8 @@ mod tests {
         let w = fb.width as i32;
         let h = fb.height as i32;
         let mid_h = (h - CONTENT_Y - TIMELINE_H - STATUS_H).max(16);
-        let canvas_w = (w - LEFT_W - RIGHT_W).max(16);
-        (LEFT_W + canvas_w / 2, CONTENT_Y + mid_h / 2)
+        let canvas_w = (w - CANVAS_X - RIGHT_W).max(16);
+        (CANVAS_X + canvas_w / 2, CONTENT_Y + mid_h / 2)
     }
 
     #[test]
@@ -1820,8 +1864,8 @@ mod tests {
         app.render_ui_frame(1200, 760);
         assert_eq!(fb_pixel(&app, cx + 2, cy + 2), red);
 
-        // Click Undo button in toolbar (x = 275..293)
-        app.input_mut().mouse_x = 284;
+        // Click Undo button in toolbar (x = 89..106; the tools live in the left column now)
+        app.input_mut().mouse_x = 97;
         app.input_mut().mouse_y = TOOLBAR_Y + 12;
         app.input_mut().left_pressed = true;
         app.input_mut().left_down = false;
@@ -1831,8 +1875,8 @@ mod tests {
         assert_ne!(fb_pixel(&app, cx + 2, cy + 2), red);
         assert_eq!(app.shared_state.lock().unwrap().revision, 2);
 
-        // Click "UI 2x" button in toolbar (x = 431..467)
-        app.handle_cursor_moved(449.0 * 2.0, (TOOLBAR_Y as f64 + 12.0) * 2.0);
+        // Click "UI 2x" button in toolbar (x = 374..407)
+        app.handle_cursor_moved(390.0 * 2.0, (TOOLBAR_Y as f64 + 12.0) * 2.0);
         app.input_mut().left_pressed = true;
         app.input_mut().left_down = false;
         app.render_ui_frame(1200, 760);
@@ -1840,7 +1884,7 @@ mod tests {
         assert_eq!(app.ui_scale, 1);
         assert_eq!(app.framebuffer().width, 1200);
         assert_eq!(app.framebuffer().height, 760);
-        assert_eq!((app.input.mouse_x, app.input.mouse_y), (898, (TOOLBAR_Y + 12) * 2));
+        assert_eq!((app.input.mouse_x, app.input.mouse_y), (780, (TOOLBAR_Y + 12) * 2));
         assert_eq!(app.input.drag_delta(), (0, 0));
     }
 

@@ -64,6 +64,9 @@ pub struct CanvasDocument {
     /// Tiles shared by every tilemap layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tileset: Option<super::tilemap::Tileset>,
+    /// Named frame ranges ("idle", "walk").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<super::tags::AnimationTag>,
 }
 
 impl Default for CanvasDocument {
@@ -78,6 +81,7 @@ impl Default for CanvasDocument {
                     DEFAULT_CANVAS_HEIGHT,
                     RgbaColor::TRANSPARENT,
                 )],
+                duration_ms: None,
             }],
             active_frame: 0,
             active_layer: 0,
@@ -85,6 +89,7 @@ impl Default for CanvasDocument {
             fps: DEFAULT_FPS,
             color_mode: ColorMode::Rgba,
             tileset: None,
+            tags: Vec::new(),
         }
     }
 }
@@ -109,6 +114,7 @@ impl CanvasDocument {
             height,
             frames: vec![Frame {
                 layers: vec![Layer::new("Layer 1", width, height, bg_color)],
+                duration_ms: None,
             }],
             active_frame: 0,
             active_layer: 0,
@@ -116,6 +122,7 @@ impl CanvasDocument {
             fps: DEFAULT_FPS,
             color_mode: ColorMode::Rgba,
             tileset: None,
+            tags: Vec::new(),
         })
     }
 
@@ -435,6 +442,65 @@ impl CanvasDocument {
         Ok(())
     }
 
+    /// Move the active layer up (+1) or down (-1) in the stack across all frames.
+    pub fn move_layer(&mut self, delta: isize) -> Result<(), String> {
+        let idx = self.active_layer;
+        let next = idx as isize + delta;
+        if next < 0 || next >= self.frames[0].layers.len() as isize {
+            return Err("Layer is already at the edge of the stack".to_string());
+        }
+        let next = next as usize;
+        for frame in &mut self.frames {
+            frame.layers.swap(idx, next);
+        }
+        self.active_layer = next;
+        Ok(())
+    }
+
+    /// Duplicate the active layer across all frames and select the copy.
+    pub fn duplicate_layer(&mut self) -> Result<String, String> {
+        let idx = self.active_layer;
+        let base_name = self.frames[0].layers[idx].name.clone();
+        let mut candidate = format!("{} copy", base_name);
+        let mut n = 2u32;
+        while self.frames[0].layers.iter().any(|l| l.name == candidate) {
+            candidate = format!("{} copy {}", base_name, n);
+            n += 1;
+        }
+        let insert_idx = idx + 1;
+        for frame in &mut self.frames {
+            let mut cloned = frame.layers[idx].clone();
+            cloned.name = candidate.clone();
+            frame.layers.insert(insert_idx, cloned);
+        }
+        self.active_layer = insert_idx;
+        Ok(format!("Duplicated layer '{}'", candidate))
+    }
+
+    /// Composite the active layer down onto the layer directly below it across all frames.
+    pub fn merge_layer_down(&mut self) -> Result<String, String> {
+        let idx = self.active_layer;
+        if idx == 0 {
+            return Err("No layer below to merge into".to_string());
+        }
+        if self.frames[0].layers[idx].tiles.is_some() || self.frames[0].layers[idx - 1].tiles.is_some() {
+            return Err("Cannot merge tilemap layers".to_string());
+        }
+        if self.frames[0].layers[idx - 1].locked {
+            return Err("Target layer below is locked".to_string());
+        }
+        let merged_name = self.frames[0].layers[idx - 1].name.clone();
+        for frame in &mut self.frames {
+            let top = frame.layers.remove(idx);
+            let below = &mut frame.layers[idx - 1];
+            for (dst, &src) in below.pixels.iter_mut().zip(top.pixels.iter()) {
+                *dst = blend_over(*dst, with_opacity(src, top.opacity));
+            }
+        }
+        self.active_layer = idx - 1;
+        Ok(format!("Merged into '{}'", merged_name))
+    }
+
     pub fn add_frame(&mut self) {
         let layers = self.frames[0]
             .layers
@@ -452,7 +518,8 @@ impl CanvasDocument {
             })
             .collect();
         let insert_idx = self.active_frame + 1;
-        self.frames.insert(insert_idx, Frame { layers });
+        self.frames.insert(insert_idx, Frame { layers, duration_ms: None });
+        self.tags_frame_inserted_after(self.active_frame);
         self.active_frame = insert_idx;
     }
 
@@ -460,6 +527,7 @@ impl CanvasDocument {
         let cloned = self.frames[self.active_frame].clone();
         let insert_idx = self.active_frame + 1;
         self.frames.insert(insert_idx, cloned);
+        self.tags_frame_inserted_after(self.active_frame);
         self.active_frame = insert_idx;
     }
 
@@ -468,6 +536,7 @@ impl CanvasDocument {
             return Err("Cannot delete the last remaining frame".to_string());
         }
         self.frames.remove(self.active_frame);
+        self.tags_frame_deleted(self.active_frame);
         self.active_frame = self.active_frame.min(self.frames.len() - 1);
         Ok(())
     }
@@ -481,6 +550,18 @@ impl CanvasDocument {
             ));
         }
         self.active_frame = idx;
+        Ok(())
+    }
+
+    pub fn move_frame(&mut self, delta: isize) -> Result<(), String> {
+        let idx = self.active_frame;
+        let next = idx as isize + delta;
+        if next < 0 || next >= self.frames.len() as isize {
+            return Err("Frame is already at the edge of the timeline".to_string());
+        }
+        let next = next as usize;
+        self.frames.swap(idx, next);
+        self.active_frame = next;
         Ok(())
     }
 
@@ -570,5 +651,43 @@ mod tests {
         doc.manage_layer("hide", "Overlay").unwrap();
         let comp_hidden = doc.composite_frame(0).unwrap();
         assert_eq!(comp_hidden[0], RgbaColor::rgb(0, 0, 255));
+    }
+
+    #[test]
+    fn move_duplicate_and_merge_layers_and_frames() {
+        let mut doc = CanvasDocument::new_canvas(2, 2, RgbaColor::TRANSPARENT).unwrap();
+        let red = RgbaColor::rgb(255, 0, 0);
+        let blue = RgbaColor::rgb(0, 0, 255);
+        doc.set_pixel(0, 0, blue);
+        doc.manage_layer("create", "Top").unwrap();
+        doc.set_pixel(1, 1, red);
+
+        // Move Top down -> becomes index 0
+        doc.move_layer(-1).unwrap();
+        assert_eq!(doc.active_layer, 0);
+        assert_eq!(doc.frames[0].layers[0].name, "Top");
+        assert!(doc.move_layer(-1).is_err());
+
+        // Move back up and duplicate
+        doc.move_layer(1).unwrap();
+        assert_eq!(doc.active_layer, 1);
+        doc.duplicate_layer().unwrap();
+        assert_eq!(doc.frames[0].layers.len(), 3);
+        assert_eq!(doc.active_layer, 2);
+
+        // Merge down twice
+        doc.merge_layer_down().unwrap();
+        doc.merge_layer_down().unwrap();
+        assert_eq!(doc.frames[0].layers.len(), 1);
+        assert_eq!(doc.get_pixel(0, 0), Some(blue));
+        assert_eq!(doc.get_pixel(1, 1), Some(red));
+
+        // Frame reorder
+        doc.add_frame();
+        assert_eq!(doc.active_frame, 1);
+        doc.set_pixel(0, 0, red);
+        doc.move_frame(-1).unwrap();
+        assert_eq!(doc.active_frame, 0);
+        assert_eq!(doc.get_pixel(0, 0), Some(red));
     }
 }

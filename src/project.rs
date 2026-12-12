@@ -37,6 +37,7 @@ pub fn normalize(doc: &mut CanvasDocument) {
         doc.palette = Palette::default();
     }
     doc.normalize_tilemaps();
+    doc.normalize_tags();
 }
 
 pub fn load_project(path: &Path) -> Result<CanvasDocument, String> {
@@ -66,20 +67,31 @@ pub fn load_png_as_document(path: &Path) -> Result<CanvasDocument, String> {
     let mut doc = CanvasDocument::new_canvas(w, h, RgbaColor::TRANSPARENT)?;
     doc.frames = vec![Frame {
         layers: vec![Layer { pixels, ..Layer::new("Layer 1", 0, 0, RgbaColor::TRANSPARENT) }],
+        duration_ms: None,
     }];
     Ok(doc)
 }
 
-/// Open a .pivxel/.json project or a .png image.
+/// Open a .pivxel/.json project, a .png image or an .aseprite/.ase file.
 pub fn open_any(path: &Path) -> Result<CanvasDocument, String> {
+    open_any_with_notes(path).map(|(doc, _)| doc)
+}
+
+/// Like `open_any`, plus what an import could not carry over (Aseprite).
+pub fn open_any_with_notes(path: &Path) -> Result<(CanvasDocument, Vec<String>), String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "png" => load_png_as_document(path),
-        _ => load_project(path),
+        "png" => load_png_as_document(path).map(|d| (d, Vec::new())),
+        "aseprite" | "ase" => {
+            let (mut doc, notes) = crate::aseprite::load_aseprite(path)?;
+            normalize(&mut doc);
+            Ok((doc, notes.skipped))
+        }
+        _ => load_project(path).map(|d| (d, Vec::new())),
     }
 }
 

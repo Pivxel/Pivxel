@@ -7,9 +7,7 @@ use crate::canvas::{
 
 use super::font::{measure_text, GLYPH_H};
 use super::pixui::{PixUi, Rect, SimpleKey};
-use super::skin::{
-    IconKind, COL_ACCENT_GOLD, COL_OUTLINE, COL_STATUS_ERR, COL_TEXT, COL_TEXT_DARK, COL_TEXT_DIM,
-};
+use super::skin::IconKind;
 use super::{BackgroundChoice, CanvasViewportState, NewCanvasModalState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,16 +51,18 @@ fn tile<F: FnOnce(&mut PixUi<'_>, Rect)>(ui: &mut PixUi<'_>, r: Rect, label: &st
     let clicked = ui.button(r, "", None, selected, true, None);
     let art_r = Rect::new(r.x + (r.w - 12) / 2, r.y + 4, 12, 12);
     art(ui, art_r);
+    let th = ui.theme();
     let tx = r.x + (r.w - measure_text(label)) / 2;
-    ui.buf.draw_text(tx, r.bottom() - GLYPH_H - 4, label, if selected { COL_TEXT_DARK } else { COL_TEXT });
+    ui.buf.draw_text(tx, r.bottom() - GLYPH_H - 4, label, if selected { th.text_dark } else { th.text });
     clicked
 }
 
 fn section(ui: &mut PixUi<'_>, x: i32, y: i32, w: i32, title: &str) {
-    ui.buf.draw_text(x, y, title, COL_ACCENT_GOLD);
+    let th = ui.theme();
+    ui.buf.draw_text(x, y, title, th.accent);
     let lx = x + measure_text(title) + 4;
     for px in (lx..x + w).step_by(2) {
-        ui.buf.put_pixel(px, y + GLYPH_H / 2, COL_TEXT_DIM);
+        ui.buf.put_pixel(px, y + GLYPH_H / 2, th.text_dim);
     }
 }
 
@@ -73,7 +73,7 @@ fn checker(ui: &mut PixUi<'_>, r: Rect) {
             ui.buf.put_pixel(r.x + px, r.y + py, c);
         }
     }
-    ui.buf.stroke_rect(r, COL_OUTLINE);
+    ui.buf.stroke_rect(r, ui.theme().outline);
 }
 
 /// Where everything in the dialog sits for the current window size and state.
@@ -210,13 +210,14 @@ pub fn show_new_sprite_modal(
 
     // ---- Size ----
     section(ui, left, l.size_y, inner_w, "Size");
+    let th = ui.theme();
     for (label, id, buf, r) in [
         ("Width:", "nc_width", &mut modal.width_input, l.width),
         ("Height:", "nc_height", &mut modal.height_input, l.height),
     ] {
-        ui.buf.draw_text(left + 4, r.y + (15 - GLYPH_H) / 2, label, COL_TEXT);
+        ui.buf.draw_text(left + 4, r.y + (15 - GLYPH_H) / 2, label, th.text);
         ui.text_input(id, r, buf, "32", 4);
-        ui.buf.draw_text(r.right() + 4, r.y + (15 - GLYPH_H) / 2, "px", COL_TEXT_DIM);
+        ui.buf.draw_text(r.right() + 4, r.y + (15 - GLYPH_H) / 2, "px", th.text_dim);
     }
     for (s, r) in [16u32, 32, 64, 128].iter().zip(l.presets) {
         if ui.button(r, &s.to_string(), None, false, true, Some("Square preset")) {
@@ -241,7 +242,7 @@ pub fn show_new_sprite_modal(
                     let v = (40 + k * 60) as u8;
                     ui.buf.fill_rect(Rect::new(a.x + k * 3, a.y + 2, 3, 9), RgbaColor::rgb(v, v, v));
                 }
-                ui.buf.stroke_rect(Rect::new(a.x - 1, a.y + 1, 14, 11), COL_OUTLINE);
+                ui.buf.stroke_rect(Rect::new(a.x - 1, a.y + 1, 14, 11), th.outline);
             }
             ColorMode::Indexed => {
                 let cs = [RgbaColor::rgb(244, 180, 27), RgbaColor::rgb(98, 72, 138), RgbaColor::rgb(41, 173, 255), RgbaColor::rgb(0, 135, 81)];
@@ -249,7 +250,7 @@ pub fn show_new_sprite_modal(
                     let k = k as i32;
                     ui.buf.fill_rect(Rect::new(a.x + 1 + (k % 2) * 5, a.y + 1 + (k / 2) * 5, 5, 5), *c);
                 }
-                ui.buf.stroke_rect(Rect::new(a.x, a.y, 12, 12), COL_OUTLINE);
+                ui.buf.stroke_rect(Rect::new(a.x, a.y, 12, 12), th.outline);
             }
         });
         if clicked {
@@ -278,11 +279,11 @@ pub fn show_new_sprite_modal(
             BackgroundChoice::Transparent => checker(ui, a),
             BackgroundChoice::White => {
                 ui.buf.fill_rect(a, RgbaColor::WHITE);
-                ui.buf.stroke_rect(a, COL_OUTLINE);
+                ui.buf.stroke_rect(a, th.outline);
             }
             BackgroundChoice::Black => {
                 ui.buf.fill_rect(a, RgbaColor::BLACK);
-                ui.buf.stroke_rect(a, COL_TEXT_DIM);
+                ui.buf.stroke_rect(a, th.text_dim);
             }
             BackgroundChoice::Custom => {
                 checker(ui, a);
@@ -297,7 +298,7 @@ pub fn show_new_sprite_modal(
         }
     }
     if let Some(r) = l.hex {
-        ui.buf.draw_text(left + 4, r.y + (15 - GLYPH_H) / 2, "Hex:", COL_TEXT);
+        ui.buf.draw_text(left + 4, r.y + (15 - GLYPH_H) / 2, "Hex:", th.text);
         ui.text_input("nc_bg", r, &mut modal.bg_hex_input, "#RRGGBB", 9);
     }
 
@@ -313,7 +314,7 @@ pub fn show_new_sprite_modal(
     if let Some(err) = modal.error.as_deref() {
         let prev = ui.buf.clip_rect();
         ui.buf.set_clip(win.inset(6));
-        ui.buf.draw_text(left, l.error_y, err, COL_STATUS_ERR);
+        ui.buf.draw_text(left, l.error_y, err, th.status_err);
         ui.buf.set_clip(prev);
     }
 

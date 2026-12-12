@@ -32,10 +32,42 @@ pub enum OnionColors {
     MagentaGreen,
 }
 
+/// UI color theme for panels, buttons, and workspace chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeKind {
+    #[default]
+    RetroPlum,
+    Midnight,
+    Slate,
+    Parchment,
+    Forest,
+}
+
+impl ThemeKind {
+    pub const ALL: [ThemeKind; 5] = [
+        ThemeKind::RetroPlum,
+        ThemeKind::Midnight,
+        ThemeKind::Slate,
+        ThemeKind::Parchment,
+        ThemeKind::Forest,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeKind::RetroPlum => "Plum",
+            ThemeKind::Midnight => "Midnight",
+            ThemeKind::Slate => "Slate",
+            ThemeKind::Parchment => "Light",
+            ThemeKind::Forest => "Forest",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub ui_scale: u32,
+    pub theme: ThemeKind,
     pub grid: GridStrength,
     pub checkerboard: Checkerboard,
     pub onion: OnionColors,
@@ -51,6 +83,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             ui_scale: 2,
+            theme: ThemeKind::RetroPlum,
             grid: GridStrength::Normal,
             checkerboard: Checkerboard::Light,
             onion: OnionColors::RedBlue,

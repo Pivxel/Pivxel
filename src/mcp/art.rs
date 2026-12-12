@@ -1,7 +1,3 @@
-//! Tools that let an AI client see its work and draw with shapes instead of
-//! single pixels: preview, reference images, shape/symmetry/outline tools,
-//! color ramps and a cleanliness linter.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -11,7 +7,7 @@ use crate::canvas::draw;
 use crate::canvas::lint::{lint, LintOptions};
 use crate::canvas::reference::load_png_pixels;
 use crate::canvas::{parse_hex_color, ReferenceImage, RgbaColor, SharedStudioState, StudioState};
-use crate::preview::{base64_encode, render_preview, PreviewOptions, ReferenceMode};
+use crate::preview::{base64_encode, render_preview, OnionMode, PreviewOptions, ReferenceMode};
 
 use super::handlers::{
     opt_bool, req_i32, req_non_negative_u32, req_str, tool_err, tool_ok, ToolCallContent,
@@ -31,12 +27,14 @@ pub(super) fn definitions() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": {
                 "frames": { "type": "string", "enum": ["active", "all"], "default": "active", "description": "'all' shows every animation frame side by side" },
                 "frame_index": { "type": "integer", "minimum": 0, "description": "Show this one frame (overrides 'frames')" },
+                "tag": { "type": "string", "description": "Show this tag's frames side by side (overrides 'frames')" },
                 "scale": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Screen pixels per canvas pixel; auto when omitted" },
                 "grid": { "type": "boolean", "default": true },
                 "rulers": { "type": "boolean", "default": true },
                 "reference": { "type": "string", "enum": ["auto", "off", "under", "side"], "default": "auto", "description": "auto = side by side when a reference is loaded" },
                 "background": { "type": "string", "description": "Hex backdrop instead of the transparency checkerboard" },
                 "layer": { "type": "string", "description": "Show only this layer instead of the composite" },
+                "onion": { "type": "string", "enum": ["off", "prev", "next", "both"], "default": "off", "description": "Onion skin: ghost the previous frame (red) and/or next frame (blue) under each shown frame, to check motion and contact points between frames" },
                 "columns": { "type": "integer", "minimum": 1, "default": 4 }
             }, "required": [] }
         }),
@@ -200,10 +198,11 @@ pub(super) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "export_gif",
-            "description": "Export all frames as a looping animated GIF (frame delay from the document FPS). Keeps exact colors up to 255; pixels under 50% alpha become transparent.",
+            "description": "Export a looping animated GIF of all frames, or of one tag (played in its direction, so ping_pong plays there and back). Each frame keeps its own duration (set_frame_duration), else 1/FPS. Keeps exact colors up to 255; pixels under 50% alpha become transparent.",
             "inputSchema": { "type": "object", "properties": {
                 "path": { "type": "string" },
-                "scale": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 }
+                "scale": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
+                "tag": { "type": "string", "description": "Only this tag's animation" }
             }, "required": ["path"] }
         }),
         json!({
@@ -332,7 +331,12 @@ fn color_summary(pixels: &[RgbaColor], limit: usize) -> Vec<Value> {
 fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
     let g = lock(state)?;
     let doc = &g.doc;
-    let frames: Vec<usize> = if args.get("frame_index").map_or(false, |v| !v.is_null()) {
+    let frames: Vec<usize> = if let Some(tag) = opt_str(args, "tag")? {
+        match doc.tag(tag) {
+            Ok(t) => t.range(),
+            Err(e) => return Ok((tool_err(e), false)),
+        }
+    } else if args.get("frame_index").map_or(false, |v| !v.is_null()) {
         let i = req_non_negative_u32(args, "frame_index")? as usize;
         if i >= doc.frames.len() {
             return Ok((tool_err(format!("Frame index {} out of range (0..{})", i, doc.frames.len())), false));
@@ -380,6 +384,13 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         None | Some(Value::Null) => 4,
         Some(_) => req_non_negative_u32(args, "columns")?.max(1),
     };
+    let onion = match opt_str(args, "onion")?.unwrap_or("off") {
+        "off" => OnionMode::Off,
+        "prev" => OnionMode::Prev,
+        "next" => OnionMode::Next,
+        "both" => OnionMode::Both,
+        other => return Ok((tool_err(format!("Unknown onion value '{}'", other)), false)),
+    };
     let opts = PreviewOptions {
         frames: frames.clone(),
         scale,
@@ -389,6 +400,7 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         background,
         columns,
         layer,
+        onion,
     };
     match render_preview(&g, &opts) {
         Ok(p) => {
@@ -400,6 +412,7 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
                 "scale": p.scale,
                 "image_size": [p.width, p.height],
                 "reference": format!("{:?}", reference).to_lowercase(),
+                "onion": format!("{:?}", onion).to_lowercase(),
                 "note": "Ruler numbers label the pixel column/row directly under/beside them; thick grid lines every 8 px."
             });
             Ok((
@@ -838,16 +851,23 @@ fn export_gif(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResul
     if !(1..=8).contains(&scale) {
         return Ok((tool_err("Scale must be between 1 and 8".into()), false));
     }
+    let tag = opt_str(args, "tag")?;
     let g = lock(state)?;
-    match crate::export::export_gif_file(&g.doc, scale, Path::new(path)) {
+    let play = match crate::export::export_frames(&g.doc, tag) {
+        Ok((_, play)) => play,
+        Err(e) => return Ok((tool_err(e), false)),
+    };
+    match crate::export::export_gif_frames_file(&g.doc, &play, scale, Path::new(path)) {
         Ok(i) => Ok((
             tool_ok(json!({
                 "path": path,
+                "tag": tag,
+                "play_order": play,
                 "size": [i.width, i.height],
                 "frames": i.frames,
                 "colors": i.colors,
                 "exact_colors": i.exact_colors,
-                "frame_delay_ms": i.delay_cs as u32 * 10
+                "first_frame_delay_ms": i.delay_cs as u32 * 10
             }).to_string()),
             false,
         )),

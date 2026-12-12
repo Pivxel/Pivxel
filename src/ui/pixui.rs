@@ -3,12 +3,7 @@ use std::time::Instant;
 use crate::canvas::RgbaColor;
 
 use super::font::{draw_text_into, measure_text, CHAR_ADVANCE, GLYPH_H};
-use super::skin::{
-    COL_SELECTION,
-    icon_bitmap, IconKind, PatchKind, SkinAtlas, COL_ACCENT_GOLD, COL_BTN_DISABLED_TEXT,
-    COL_OUTLINE, COL_PANEL_HI, COL_PANEL_SH, COL_TEXT, COL_TEXT_DARK, COL_TEXT_DIM,
-    COL_TEXT_SHADOW, COL_TOOLTIP_BG, COL_TOOLTIP_BORDER, COL_WELL_BG,
-};
+use super::skin::{icon_bitmap, IconKind, PatchKind, SkinAtlas, ThemeColors, COL_TEXT_SHADOW};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -410,20 +405,44 @@ impl<'a> PixUi<'a> {
         self.buf.draw_patch(self.skin, PatchKind::Sunken, rect);
     }
 
+    pub fn theme(&self) -> ThemeColors {
+        self.skin.colors
+    }
+
+    pub fn draw_text_shadow(&mut self, x: i32, y: i32, text: &str, color: RgbaColor) {
+        self.buf.draw_text(x, y + 1, text, self.skin.colors.text_shadow);
+        self.buf.draw_text(x, y, text, color);
+    }
+
+    /// Quiet panel heading: dim text with a hairline under it, so the accent
+    /// color stays reserved for what is active.
+    pub fn section_header(&mut self, x: i32, y: i32, w: i32, title: &str) {
+        let th = self.skin.colors;
+        self.buf.draw_text(x, y, title, th.text_dim);
+        let tw = measure_text(title);
+        let lx = x + tw + 4;
+        let lw = w - tw - 4;
+        if lw > 4 {
+            self.buf.fill_rect(Rect::new(lx, y + GLYPH_H / 2, lw, 1), th.panel_hi);
+        }
+    }
+
     pub fn titlebar(&mut self, rect: Rect, title: &str) {
         self.buf.draw_patch(self.skin, PatchKind::TitleBar, rect);
         let ty = rect.y + (rect.h - GLYPH_H) / 2;
-        self.buf.draw_text_shadow(rect.x + 6, ty, title, COL_TEXT);
+        self.draw_text_shadow(rect.x + 6, ty, title, self.skin.colors.text);
     }
 
     pub fn separator_v(&mut self, x: i32, y: i32, h: i32) {
-        self.buf.fill_rect(Rect::new(x, y, 1, h), COL_PANEL_SH);
-        self.buf.fill_rect(Rect::new(x + 1, y, 1, h), COL_PANEL_HI);
+        let th = self.skin.colors;
+        self.buf.fill_rect(Rect::new(x, y, 1, h), th.panel_sh);
+        self.buf.fill_rect(Rect::new(x + 1, y, 1, h), th.panel_hi);
     }
 
     pub fn separator_h(&mut self, x: i32, y: i32, w: i32) {
-        self.buf.fill_rect(Rect::new(x, y, w, 1), COL_PANEL_SH);
-        self.buf.fill_rect(Rect::new(x, y + 1, w, 1), COL_PANEL_HI);
+        let th = self.skin.colors;
+        self.buf.fill_rect(Rect::new(x, y, w, 1), th.panel_sh);
+        self.buf.fill_rect(Rect::new(x, y + 1, w, 1), th.panel_hi);
     }
 
     pub fn button(
@@ -459,19 +478,20 @@ impl<'a> PixUi<'a> {
 
         self.buf.draw_patch(self.skin, patch, rect);
 
+        let th = self.skin.colors;
         let text_col = if !enabled {
-            COL_BTN_DISABLED_TEXT
+            th.btn_disabled_text
         } else if active {
-            COL_TEXT_DARK
+            th.text_dark
         } else {
-            COL_TEXT
+            th.text
         };
         let accent_col = if !enabled {
-            COL_BTN_DISABLED_TEXT
+            th.btn_disabled_text
         } else if active {
-            COL_OUTLINE
+            th.outline
         } else {
-            COL_ACCENT_GOLD
+            th.accent
         };
 
         let shift = if pressed { 1 } else { 0 };
@@ -494,7 +514,7 @@ impl<'a> PixUi<'a> {
             if active || !enabled {
                 self.buf.draw_text(tx, ty, label, text_col);
             } else {
-                self.buf.draw_text_shadow(tx, ty, label, text_col);
+                self.draw_text_shadow(tx, ty, label, text_col);
             }
         }
 
@@ -510,11 +530,12 @@ impl<'a> PixUi<'a> {
         }
         let box_rect = Rect::new(rect.x, rect.y + (rect.h - 11) / 2, 11, 11);
         self.buf.draw_patch(self.skin, PatchKind::Sunken, box_rect);
+        let th = self.skin.colors;
         if *checked {
-            self.buf.fill_rect(box_rect.inset(3), COL_ACCENT_GOLD);
+            self.buf.fill_rect(box_rect.inset(3), th.accent);
         }
         let ty = rect.y + (rect.h - GLYPH_H) / 2;
-        self.buf.draw_text(rect.x + 15, ty, label, COL_TEXT);
+        self.buf.draw_text(rect.x + 15, ty, label, th.text);
         clicked
     }
 
@@ -807,16 +828,17 @@ impl<'a> PixUi<'a> {
         }
 
         // ---- draw ----
+        let th = self.skin.colors;
         self.buf.draw_patch(self.skin, PatchKind::Sunken, rect);
         let focused_now = *self.focused_input == Some(id);
         if focused_now {
-            self.buf.stroke_rect(rect, COL_ACCENT_GOLD);
+            self.buf.stroke_rect(rect, th.accent);
         }
         let prev_clip = self.buf.clip_rect();
         self.buf.set_clip(inner.intersect(prev_clip));
         let ty = rect.y + (rect.h - GLYPH_H) / 2;
         if text.is_empty() && !focused_now {
-            self.buf.draw_text(inner.x + 1, ty, placeholder, COL_TEXT_DIM);
+            self.buf.draw_text(inner.x + 1, ty, placeholder, th.text_dim);
         } else {
             let scroll = if focused_now { self.text.scroll } else { 0 };
             let origin = inner.x + 1 - scroll;
@@ -825,15 +847,15 @@ impl<'a> PixUi<'a> {
                 if a != b {
                     let x0 = origin + a as i32 * CHAR_ADVANCE - 1;
                     let w = (b - a) as i32 * CHAR_ADVANCE + 1;
-                    self.buf.fill_rect(Rect::new(x0, ty - 2, w, GLYPH_H + 4), COL_SELECTION);
+                    self.buf.fill_rect(Rect::new(x0, ty - 2, w, GLYPH_H + 4), th.selection);
                 }
             }
-            self.buf.draw_text(origin, ty, text, COL_TEXT);
+            self.buf.draw_text(origin, ty, text, th.text);
             if focused_now {
                 let blink = (self.start_time.elapsed().as_millis() / 500) % 2 == 0;
                 if blink || self.text.caret != self.text.anchor {
                     let cx = origin + self.text.caret as i32 * CHAR_ADVANCE - 1;
-                    self.buf.fill_rect(Rect::new(cx, ty - 1, 1, GLYPH_H + 2), COL_ACCENT_GOLD);
+                    self.buf.fill_rect(Rect::new(cx, ty - 1, 1, GLYPH_H + 2), th.accent);
                 }
             }
         }
@@ -859,17 +881,18 @@ impl<'a> PixUi<'a> {
         if y + h > bh - 2 {
             y = (ty - h - 14).max(2);
         }
+        let th = self.skin.colors;
         let r = Rect::new(x, y, w, h);
         self.buf.reset_clip();
-        self.buf.fill_rect(Rect::new(r.x + 1, r.y + 1, r.w, r.h), COL_OUTLINE);
-        self.buf.fill_rect(r, COL_TOOLTIP_BG);
-        self.buf.stroke_rect(r, COL_TOOLTIP_BORDER);
+        self.buf.fill_rect(Rect::new(r.x + 1, r.y + 1, r.w, r.h), th.outline);
+        self.buf.fill_rect(r, th.tooltip_bg);
+        self.buf.stroke_rect(r, th.tooltip_border);
         for (i, line) in lines.iter().enumerate() {
             self.buf.draw_text(
                 r.x + 4,
                 r.y + 4 + (i as i32) * (GLYPH_H + 2),
                 line,
-                COL_TEXT_DARK,
+                th.text_dark,
             );
         }
     }
@@ -890,12 +913,13 @@ impl<'a> PixUi<'a> {
                 );
             }
         }
+        let th = self.skin.colors;
         self.buf.fill_rect(inner, color);
         if active {
-            self.buf.stroke_rect(rect, COL_OUTLINE);
-            self.buf.stroke_rect(rect.inset(1), COL_TEXT);
+            self.buf.stroke_rect(rect, th.outline);
+            self.buf.stroke_rect(rect.inset(1), th.text);
         } else {
-            self.buf.stroke_rect(rect, COL_OUTLINE);
+            self.buf.stroke_rect(rect, th.outline);
         }
     }
 
@@ -914,7 +938,7 @@ impl<'a> PixUi<'a> {
     }
 
     pub fn well_bg(&self) -> RgbaColor {
-        COL_WELL_BG
+        self.skin.colors.well_bg
     }
 }
 

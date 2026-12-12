@@ -1,7 +1,3 @@
-//! Higher-level drawing operations on the active frame's active layer.
-//! Every function returns the number of pixels it changed so callers can
-//! skip pushing empty undo steps.
-
 use std::collections::HashMap;
 
 use super::document::CanvasDocument;
@@ -111,11 +107,6 @@ pub fn draw_map(
     (n, unknown)
 }
 
-/// Mirror one half of the active layer onto the other.
-/// axis "x": left half copied to right (or right to left if `reverse`).
-/// axis "y": top half copied to bottom (or bottom to top if `reverse`).
-/// `center` is the mirror line in doubled coordinates is avoided: the line sits
-/// between columns (center-1, center) when `center` is given, else canvas middle.
 pub fn mirror(doc: &mut CanvasDocument, axis: &str, reverse: bool, center: Option<i32>) -> Result<u32, String> {
     let w = doc.width as i32;
     let h = doc.height as i32;
