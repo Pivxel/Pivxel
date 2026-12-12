@@ -1,5 +1,6 @@
 use super::document::CanvasDocument;
 use super::draw;
+use super::gradient;
 use super::palette::RgbaColor;
 use super::selection::{self, Clip, Selection};
 use super::StudioState;
@@ -17,6 +18,9 @@ pub enum ToolKind {
     Move,
     /// Steps pixels one shade darker along the palette ramp (Shift: lighter).
     Shade,
+    /// Drag a line to fill the selection (or the same-color region under the
+    /// start point) with a primary-to-secondary gradient.
+    Gradient,
 }
 
 impl ToolKind {
@@ -197,6 +201,8 @@ pub struct ToolController {
     shaded: std::collections::HashSet<(i32, i32)>,
     /// Pixel-perfect pencil: points drawn in the current stroke.
     pp_points: Vec<(i32, i32)>,
+    /// Gradient tool: the pixels this drag may paint.
+    gradient_mask: Option<Vec<bool>>,
 }
 
 impl ToolController {
@@ -219,6 +225,7 @@ impl ToolController {
         self.selecting = false;
         self.shaded.clear();
         self.pp_points.clear();
+        self.gradient_mask = None;
     }
 
     pub fn begin_stroke(
@@ -343,6 +350,20 @@ impl ToolController {
                 }
                 self.redraw_from_base(state, tool, x, y)
             }
+            ToolKind::Gradient => {
+                let mask = gradient::region_mask(&state.doc, state.selection, x, y);
+                if !mask.contains(&true) {
+                    return false;
+                }
+                self.stroke_snapshot = Some(state.doc.clone());
+                self.stroke_revision = state.revision;
+                self.stroke_modified = false;
+                self.start = Some((x, y));
+                self.last_point = Some((x, y));
+                self.layer_base = Some(state.doc.active_layer_ref().pixels.clone());
+                self.gradient_mask = Some(mask);
+                self.redraw_gradient(state, x, y)
+            }
         }
     }
 
@@ -384,6 +405,14 @@ impl ToolController {
         if state.revision != self.stroke_revision {
             self.abort_stroke();
             return false;
+        }
+
+        if tool == ToolKind::Gradient {
+            if Some((x, y)) == self.last_point {
+                return false;
+            }
+            self.last_point = Some((x, y));
+            return self.redraw_gradient(state, x, y);
         }
 
         if tool.is_shape() || tool == ToolKind::Move {
@@ -570,6 +599,37 @@ impl ToolController {
         true
     }
 
+    /// Gradient: rebuild the layer from the drag start, then fill the masked
+    /// region from the start point to `(x, y)` (Shift snaps to 45 degrees).
+    /// Symmetry is not applied: the gradient already spans the whole region.
+    fn redraw_gradient(&mut self, state: &mut StudioState, x: i32, y: i32) -> bool {
+        let (Some(base), Some(start), Some(mask)) = (self.layer_base.as_ref(), self.start, self.gradient_mask.as_ref()) else {
+            return false;
+        };
+        state.doc.active_layer_mut().pixels.clone_from(base);
+        let end = if self.shift { constrain_point(ToolKind::Line, start, (x, y), state.iso) } else { (x, y) };
+        let g = gradient::Gradient::new(
+            state.primary_color,
+            state.secondary_color,
+            state.gradient_mode,
+            state.gradient_shape,
+            start,
+            end,
+            &state.doc.palette.colors,
+        );
+        gradient::fill(&mut state.doc, mask, &g, state.alpha_lock);
+        self.stroke_modified = *base != state.doc.active_layer_ref().pixels;
+        state.revision += 1;
+        self.stroke_revision = state.revision;
+        true
+    }
+
+    /// The gradient line being dragged (start, current point), for a guide overlay.
+    pub fn gradient_line(&self) -> Option<((i32, i32), (i32, i32))> {
+        self.gradient_mask.as_ref()?;
+        Some((self.start?, self.last_point?))
+    }
+
     pub fn end_stroke(&mut self, state: &mut StudioState) -> bool {
         if self.selecting {
             // A click without dragging clears the selection.
@@ -592,6 +652,7 @@ impl ToolController {
         self.layer_base = None;
         self.lifted = None;
         self.shaded.clear();
+        self.gradient_mask = None;
 
         if let Some(snap) = snapshot {
             if state.revision == expected_revision && modified {
@@ -979,5 +1040,36 @@ mod tests {
         assert!(tc.begin_stroke(&mut s, ToolKind::BucketFill, 1, 1));
         assert_eq!(s.doc.get_pixel(1, 1), Some(RgbaColor::rgb(0, 255, 0)));
         assert_eq!(s.doc.get_pixel(4, 4), Some(RgbaColor::rgb(0, 255, 0)));
+    }
+
+    #[test]
+    fn gradient_tool_previews_fills_region_and_undoes_in_one_step() {
+        let mut s = StudioState::new();
+        s.doc = CanvasDocument::new_canvas(8, 4, RgbaColor::TRANSPARENT).unwrap();
+        let (a, b) = (RgbaColor::rgb(255, 0, 0), RgbaColor::rgb(0, 0, 255));
+        (s.primary_color, s.secondary_color) = (a, b);
+        // A wall at x = 5 stops the contiguous region.
+        for y in 0..4 {
+            s.doc.set_pixel(5, y, RgbaColor::BLACK);
+        }
+        let mut tc = ToolController::new();
+        assert!(tc.begin_stroke(&mut s, ToolKind::Gradient, 0, 0));
+        tc.continue_stroke(&mut s, ToolKind::Gradient, 2, 0);
+        assert_eq!(tc.gradient_line(), Some(((0, 0), (2, 0))));
+        tc.continue_stroke(&mut s, ToolKind::Gradient, 4, 0);
+        assert!(tc.end_stroke(&mut s));
+        assert_eq!(s.doc.get_pixel(0, 2), Some(a));
+        assert_eq!(s.doc.get_pixel(4, 2), Some(b));
+        assert_eq!(s.doc.get_pixel(6, 2), Some(RgbaColor::TRANSPARENT), "outside the region");
+        assert!(s.doc.active_layer_ref().pixels.iter().all(|p| [a, b, RgbaColor::BLACK, RgbaColor::TRANSPARENT].contains(p)));
+        assert!(s.undo());
+        assert_eq!(s.doc.get_pixel(0, 2), Some(RgbaColor::TRANSPARENT));
+        assert!(!s.history.can_undo(), "the whole drag was one step");
+
+        // With a selection, only the selection is painted.
+        s.selection = Some(Selection { x: 6, y: 0, w: 2, h: 2 });
+        drag(&mut tc, &mut s, ToolKind::Gradient, (6, 0), (7, 0));
+        assert_eq!(s.doc.get_pixel(7, 1), Some(b));
+        assert_eq!(s.doc.get_pixel(7, 2), Some(RgbaColor::TRANSPARENT));
     }
 }

@@ -18,6 +18,7 @@ pub mod tilemap_ui;
 pub mod timeline_panel;
 pub mod toolbar;
 pub mod transform_modal;
+pub mod sheet_import_modal;
 
 use std::time::Instant;
 
@@ -218,5 +219,6 @@ pub fn tool_label(tool: ToolKind) -> &'static str {
         ToolKind::Select => "Select",
         ToolKind::Move => "Move",
         ToolKind::Shade => "Shade",
+        ToolKind::Gradient => "Gradient",
     }
 }

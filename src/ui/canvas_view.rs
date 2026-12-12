@@ -437,6 +437,24 @@ pub fn show_canvas_view(
         }
     }
 
+    // Gradient drag: dotted guide from the start point to the cursor.
+    if let Some(((x0, y0), (x1, y1))) = tool_ctrl.gradient_line() {
+        let center = |px: i32, py: i32| {
+            (
+                (canvas_x + (px as f32 + 0.5) * zoom).floor() as i32,
+                (canvas_y + (py as f32 + 0.5) * zoom).floor() as i32,
+            )
+        };
+        let (s0, s1) = (center(x0, y0), center(x1, y1));
+        for (i, (sx, sy)) in crate::canvas::bresenham_line(s0.0, s0.1, s1.0, s1.1).into_iter().enumerate() {
+            let col = if (i / 3) % 2 == 0 { RgbaColor::WHITE } else { RgbaColor::new(20, 18, 28, 255) };
+            ui.buf.put_pixel(sx, sy, col);
+        }
+        for (sx, sy) in [s0, s1] {
+            ui.buf.stroke_rect(Rect::new(sx - 2, sy - 2, 5, 5), th.accent);
+        }
+    }
+
     // Tilemap layer: tile grid, a ghost of the brush tile, and a cell reticle.
     let tile_info = {
         let g = shared_state.lock().expect("studio state lock");

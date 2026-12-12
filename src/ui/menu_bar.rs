@@ -57,6 +57,7 @@ pub enum MenuAction {
     IsoTile8,
     IsoTile16,
     IsoTile32,
+    ImportSpriteSheet,
 }
 
 /// What's currently possible, so menu items can grey out.
@@ -124,6 +125,7 @@ fn menus(c: &MenuContext) -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 item("New Sprite...", "Ctrl+N", NewSprite, true),
                 item("Open...", "Ctrl+O", Open, true),
+                item("Import Sprite Sheet...", "", ImportSpriteSheet, true),
                 Entry::Sep,
                 item("Save", "Ctrl+S", Save, e),
                 item("Save As...", "Ctrl+Shift+S", SaveAs, e),
