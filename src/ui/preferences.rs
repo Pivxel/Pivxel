@@ -1,10 +1,10 @@
 //! Edit → Preferences: app-wide settings, saved between launches.
 
-use crate::prefs::{Checkerboard, GridStrength, OnionColors, Preferences};
+use crate::prefs::{Checkerboard, GridStrength, OnionColors, Preferences, ThemeKind};
 
 use super::font::{measure_text, GLYPH_H};
 use super::pixui::{PixUi, Rect, SimpleKey};
-use super::skin::{IconKind, COL_ACCENT_GOLD, COL_STATUS_ERR, COL_STATUS_OK, COL_TEXT, COL_TEXT_DIM};
+use super::skin::IconKind;
 
 #[derive(Clone, Debug, Default)]
 pub struct PreferencesModalState {
@@ -29,16 +29,18 @@ const ROW_STEP: i32 = 18;
 const LABEL_W: i32 = 82;
 
 fn section(ui: &mut PixUi<'_>, x: i32, y: i32, w: i32, title: &str) {
-    ui.buf.draw_text(x, y, title, COL_ACCENT_GOLD);
+    let th = ui.theme();
+    ui.buf.draw_text(x, y, title, th.accent);
     let lx = x + measure_text(title) + 4;
     for px in (lx..x + w).step_by(2) {
-        ui.buf.put_pixel(px, y + GLYPH_H / 2, COL_TEXT_DIM);
+        ui.buf.put_pixel(px, y + GLYPH_H / 2, th.text_dim);
     }
 }
 
 /// A labelled row of mutually exclusive buttons. Returns the clicked index.
 fn choice_row(ui: &mut PixUi<'_>, x: i32, y: i32, label: &str, options: &[(&str, &str)], selected: usize) -> Option<usize> {
-    ui.buf.draw_text(x + 4, y + (ROW_H - GLYPH_H) / 2, label, COL_TEXT);
+    let th = ui.theme();
+    ui.buf.draw_text(x + 4, y + (ROW_H - GLYPH_H) / 2, label, th.text);
     let mut bx = x + LABEL_W;
     let mut clicked = None;
     for (i, (text, tip)) in options.iter().enumerate() {
@@ -73,8 +75,8 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
 
     let fb_w = ui.buf.width as i32;
     let fb_h = ui.buf.height as i32;
-    let mw = 312;
-    let mh = 16 + 6 + 5 * (GLYPH_H + 9) + 10 * ROW_STEP + 14 + 26;
+    let mw = 336;
+    let mh = 16 + 6 + 5 * (GLYPH_H + 9) + 11 * ROW_STEP + 14 + 26;
     let win = Rect::new((fb_w - mw) / 2, ((fb_h - mh) / 2).max(2), mw, mh);
     ui.panel(win);
     let title_r = Rect::new(win.x + 2, win.y + 2, win.w - 4, 16);
@@ -96,6 +98,12 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
     let scales = [("1x", ""), ("2x", ""), ("3x", "Bigger UI, fits large screens"), ("4x", "Biggest UI")];
     if let Some(i) = choice_row(ui, left, y, "UI scale", &scales, (d.ui_scale.clamp(1, 4) - 1) as usize) {
         d.ui_scale = i as u32 + 1;
+    }
+    y += ROW_STEP;
+    let theme_opts: Vec<(&str, &str)> = ThemeKind::ALL.iter().map(|t| (t.label(), "")).collect();
+    let cur = ThemeKind::ALL.iter().position(|t| *t == d.theme).unwrap_or(0);
+    if let Some(i) = choice_row(ui, left, y, "Theme", &theme_opts, cur) {
+        d.theme = ThemeKind::ALL[i];
     }
     y += ROW_STEP;
     let grids = [GridStrength::Faint, GridStrength::Normal, GridStrength::Strong];
@@ -135,13 +143,13 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
         d.new_sprite_size = sizes[i];
     }
     y += ROW_STEP;
-    ui.buf.draw_text(left + 4, y + (ROW_H - GLYPH_H) / 2, "FPS", COL_TEXT);
+    ui.buf.draw_text(left + 4, y + (ROW_H - GLYPH_H) / 2, "FPS", ui.theme().text);
     let bx = left + LABEL_W;
     if ui.button(Rect::new(bx, y, 15, ROW_H), "-", None, false, d.default_fps > 1, None) {
         d.default_fps -= 1;
     }
     let fps = d.default_fps.to_string();
-    ui.buf.draw_text(bx + 19 + (14 - measure_text(&fps)) / 2, y + (ROW_H - GLYPH_H) / 2, &fps, COL_TEXT);
+    ui.buf.draw_text(bx + 19 + (14 - measure_text(&fps)) / 2, y + (ROW_H - GLYPH_H) / 2, &fps, ui.theme().text);
     if ui.button(Rect::new(bx + 37, y, 15, ROW_H), "+", None, false, d.default_fps < 24, None) {
         d.default_fps += 1;
     }
@@ -152,7 +160,7 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
     y += GLYPH_H + 5;
     ui.checkbox(Rect::new(left + 4, y, inner_w - 4, ROW_H), &mut d.mcp_enabled, "MCP server (restart Pivxel to apply)");
     y += ROW_STEP;
-    ui.buf.draw_text(left + 4, y + (ROW_H - GLYPH_H) / 2, "Port", COL_TEXT);
+    ui.buf.draw_text(left + 4, y + (ROW_H - GLYPH_H) / 2, "Port", ui.theme().text);
     ui.text_input("pref_port", Rect::new(left + LABEL_W, y, 46, ROW_H), &mut modal.port_input, "3847", 5);
     y += ROW_STEP;
     let port_now = modal.port_input.trim().parse::<u16>().ok().filter(|p| *p > 0);
@@ -180,9 +188,10 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
     y += ROW_STEP + 2;
 
     if let Some(s) = &modal.status {
+        let th = ui.theme();
         let (text, col) = match s {
-            Ok(t) => (t.as_str(), COL_STATUS_OK),
-            Err(e) => (e.as_str(), COL_STATUS_ERR),
+            Ok(t) => (t.as_str(), th.status_ok),
+            Err(e) => (e.as_str(), th.status_err),
         };
         ui.buf.draw_text(left, y, text, col);
     }

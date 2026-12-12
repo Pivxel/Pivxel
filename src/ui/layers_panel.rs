@@ -1,7 +1,7 @@
 use crate::canvas::{SharedStudioState, ToolController};
 
 use super::pixui::{PixUi, Rect};
-use super::skin::{IconKind, COL_ACCENT_GOLD, COL_STATUS_ERR, COL_TEXT, COL_TEXT_DIM};
+use super::skin::IconKind;
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_layers_panel(
@@ -26,8 +26,8 @@ pub fn show_layers_panel(
         (info, guard.doc.active_layer)
     };
 
-    ui.buf
-        .draw_text_shadow(rect.x + 6, rect.y + 6, "LAYERS", COL_ACCENT_GOLD);
+    let th = ui.theme();
+    ui.section_header(rect.x + 6, rect.y + 6, rect.w - 12, "LAYERS");
 
     let row_y = rect.y + 17;
     let add_w = 18;
@@ -65,14 +65,15 @@ pub fn show_layers_panel(
     if let Some(err) = layer_error.as_deref() {
         let prev_clip = ui.buf.clip_rect();
         ui.buf.set_clip(rect.inset(4));
-        ui.buf.draw_text(rect.x + 6, list_top, err, COL_STATUS_ERR);
+        ui.buf.draw_text(rect.x + 6, list_top, err, th.status_err);
         ui.buf.set_clip(prev_clip);
         list_top += 11;
     }
 
-    let del_h = 16;
+    let del_h = 0;
+    let action_h = 17;
     let opacity_h = 18;
-    let well_h = (rect.bottom() - list_top - del_h - opacity_h - 10).max(24);
+    let well_h = (rect.bottom() - list_top - del_h - action_h - opacity_h - 10).max(24);
     let well = Rect::new(rect.x + 5, list_top, rect.w - 10, well_h);
     ui.sunken(well);
 
@@ -136,7 +137,7 @@ pub fn show_layers_panel(
         if *is_tiles {
             // Little 2x2 grid badge marks tilemap layers.
             let (bx, by) = (name_rect.right() - 9, iy + (item_h - 7) / 2);
-            let col = if is_active { COL_TEXT } else { COL_TEXT_DIM };
+            let col = if is_active { th.text_dark } else { th.text_dim };
             ui.buf.stroke_rect(Rect::new(bx, by, 7, 7), col);
             ui.buf.fill_rect(Rect::new(bx + 3, by, 1, 7), col);
             ui.buf.fill_rect(Rect::new(bx, by + 3, 7, 1), col);
@@ -147,7 +148,7 @@ pub fn show_layers_panel(
 
     // Opacity of the active layer
     let op_y = well.bottom() + 4;
-    ui.buf.draw_text(rect.x + 6, op_y + 4, "Op", COL_TEXT);
+    ui.buf.draw_text(rect.x + 6, op_y + 4, "Op", th.text);
     if let Some((_, _, _, opacity, _)) = layers.get(active_layer) {
         let mut pct = (*opacity as u32 * 100 + 127) / 255;
         let slider_rect = Rect::new(rect.x + 20, op_y, rect.w - 50, 15);
@@ -164,15 +165,64 @@ pub fn show_layers_panel(
             let _ = guard.doc.set_layer_opacity(active_layer, ((pct * 255 + 50) / 100) as u8);
             guard.revision += 1;
         }
-        ui.buf.draw_text(slider_rect.right() + 3, op_y + 4, &format!("{}%", pct), COL_TEXT_DIM);
+        ui.buf.draw_text(slider_rect.right() + 3, op_y + 4, &format!("{}%", pct), th.text_dim);
     }
 
     let active_name = layers.get(active_layer).map(|(n, ..)| n.clone());
+    let can_up = active_layer + 1 < layers.len();
+    let can_down = active_layer > 0;
+    let ay = op_y + opacity_h;
+    // One row of five equal icon buttons: up, down, duplicate, merge, delete.
+    let bw = ((rect.w - 10 - 4 * 2) / 5).max(12);
+    let step = bw + 2;
+    let mut ax = rect.x + 5;
+    if ui.button(Rect::new(ax, ay, bw, 15), "", Some(IconKind::ArrowUp), false, can_up, Some("Move layer up")) {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_move_layer(1) {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+    ax += step;
+    if ui.button(Rect::new(ax, ay, bw, 15), "", Some(IconKind::ArrowDown), false, can_down, Some("Move layer down")) {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_move_layer(-1) {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+    ax += step;
+    if ui.button(Rect::new(ax, ay, bw, 15), "", Some(IconKind::Duplicate), false, active_name.is_some(), Some("Duplicate active layer")) {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_duplicate_layer() {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+    ax += step;
+    if ui.button(Rect::new(ax, ay, bw, 15), "", Some(IconKind::Merge), false, can_down, Some("Merge active layer down")) {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_merge_layer_down() {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+
     let can_delete = layers.len() > 1 && active_name.is_some();
-    let del_rect = Rect::new(rect.x + 5, op_y + opacity_h, rect.w - 10, del_h);
+    ax += step;
+    let del_rect = Rect::new(ax, ay, (rect.right() - 5 - ax).max(12), 15);
+    let _ = (action_h, del_h);
     if ui.button(
         del_rect,
-        "Delete Layer",
+        "",
         Some(IconKind::Trash),
         false,
         can_delete,

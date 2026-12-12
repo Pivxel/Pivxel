@@ -6,6 +6,47 @@ use super::pixui::{PixUi, Rect};
 use super::skin::IconKind;
 use super::{CanvasViewportState, ExportModalState, NewCanvasModalState};
 
+/// Vertical tool strip down the left edge, grouped: paint, shapes, selection.
+pub fn show_tool_column(ui: &mut PixUi<'_>, rect: Rect, active_tool: &mut ToolKind) {
+    ui.panel(rect);
+    let groups: [&[(ToolKind, IconKind, &str)]; 3] = [
+        &[
+            (ToolKind::Pencil, IconKind::Pencil, "Pencil (B)"),
+            (ToolKind::Eraser, IconKind::Eraser, "Eraser (E)"),
+            (ToolKind::Shade, IconKind::Shade, "Shade (D)  Darken along the palette, Shift: lighten"),
+            (ToolKind::BucketFill, IconKind::Bucket, "Bucket Fill (G)"),
+            (ToolKind::Eyedropper, IconKind::Eyedropper, "Eyedropper (I, or hold Alt)"),
+        ],
+        &[
+            (ToolKind::Line, IconKind::Line, "Line (L)  Shift: snap to 45 degrees"),
+            (ToolKind::Rect, IconKind::Rect, "Rectangle (U)  Shift: square, Ctrl: filled"),
+            (ToolKind::Ellipse, IconKind::Ellipse, "Ellipse (O)  Shift: circle, Ctrl: filled"),
+        ],
+        &[
+            (ToolKind::Select, IconKind::Select, "Select (M)  Ctrl+A all, Esc clears"),
+            (ToolKind::Move, IconKind::Move, "Move (V)  Drag or arrow keys"),
+        ],
+    ];
+    let size = rect.w - 6;
+    let x = rect.x + 3;
+    let mut y = rect.y + 4;
+    for (gi, group) in groups.iter().enumerate() {
+        if gi > 0 {
+            ui.separator_h(x + 1, y + 1, size - 2);
+            y += 5;
+        }
+        for &(kind, icon, tip) in group.iter() {
+            if y + size > rect.bottom() - 2 {
+                return;
+            }
+            if ui.button(Rect::new(x, y, size, size), "", Some(icon), *active_tool == kind, true, Some(tip)) {
+                *active_tool = kind;
+            }
+            y += size + 1;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_toolbar(
     ui: &mut PixUi<'_>,
@@ -22,10 +63,34 @@ pub fn show_toolbar(
 ) {
     ui.panel(rect);
 
-    let (primary_color, can_undo, can_redo, doc_w, doc_h, mirror_x, mirror_y, tile_layer) = {
+    let (
+        primary_color,
+        secondary_color,
+        brush_size,
+        brush_circle,
+        pixel_perfect,
+        alpha_lock,
+        bucket_contiguous,
+        shape_filled,
+        can_undo,
+        can_redo,
+        doc_w,
+        doc_h,
+        mirror_x,
+        mirror_y,
+        tile_layer,
+        iso,
+    ) = {
         let guard = shared_state.lock().expect("studio state lock");
         (
             guard.primary_color,
+            guard.secondary_color,
+            guard.brush_size,
+            guard.brush_circle,
+            guard.pixel_perfect,
+            guard.alpha_lock,
+            guard.bucket_contiguous,
+            guard.shape_filled,
             guard.history.can_undo(),
             guard.history.can_redo(),
             guard.doc.width,
@@ -33,6 +98,7 @@ pub fn show_toolbar(
             guard.mirror_x,
             guard.mirror_y,
             guard.doc.is_tile_layer(),
+            guard.iso,
         )
     };
 
@@ -45,42 +111,25 @@ pub fn show_toolbar(
     let h = rect.h - 8;
     let mut x = rect.x + 5;
 
-    let tools = [
-        (ToolKind::Pencil, IconKind::Pencil, "Pencil (B)"),
-        (ToolKind::Eraser, IconKind::Eraser, "Eraser (E)"),
-        (ToolKind::Eyedropper, IconKind::Eyedropper, "Eyedropper (I)"),
-        (ToolKind::BucketFill, IconKind::Bucket, "Bucket Fill (G)"),
-        (ToolKind::Line, IconKind::Line, "Line (L)  Shift: snap to 45 degrees"),
-        (ToolKind::Rect, IconKind::Rect, "Rectangle (U)  Shift: square, Ctrl: filled"),
-        (ToolKind::Ellipse, IconKind::Ellipse, "Ellipse (O)  Shift: circle, Ctrl: filled"),
-        (ToolKind::Select, IconKind::Select, "Select (M)  Ctrl+A all, Esc clears"),
-        (ToolKind::Move, IconKind::Move, "Move (V)  Drag or arrow keys"),
-        (ToolKind::Shade, IconKind::Shade, "Shade (D)  Darken along the palette, Shift: lighten"),
-    ];
-    for (kind, icon, tip) in tools {
-        if ui.button(
-            Rect::new(x, y, 18, h),
-            "",
-            Some(icon),
-            *active_tool == kind,
-            true,
-            Some(tip),
-        ) {
-            *active_tool = kind;
-        }
-        x += 20;
+    // Primary + Secondary color swatches (click secondary to swap, or press X) + hex input
+    let swatch_rect = Rect::new(x, y + 1, h - 4, h - 4);
+    ui.draw_color_swatch(swatch_rect, primary_color, true);
+    if ui.hovered(swatch_rect) {
+        ui.set_tooltip(format!("Primary {} (X to swap)", primary_color.to_hex()));
     }
+    x += h - 2;
 
-    x += 2;
-    ui.separator_v(x, y + 1, h - 2);
-    x += 5;
+    let sec_rect = Rect::new(x, y + 3, h - 5, h - 5);
+    ui.draw_color_swatch(sec_rect, secondary_color, false);
+    if ui.hovered(sec_rect) {
+        ui.set_tooltip(format!("Secondary {} (click or X to swap)", secondary_color.to_hex()));
+        if ui.input.left_pressed {
+            shared_state.lock().expect("studio state lock").swap_colors();
+        }
+    }
+    x += h - 3;
 
-    // Active color swatch + hex input
-    let swatch_rect = Rect::new(x, y + 1, h - 2, h - 2);
-    ui.draw_color_swatch(swatch_rect, primary_color, false);
-    x += h + 2;
-
-    let hex_rect = Rect::new(x, y, 56, h);
+    let hex_rect = Rect::new(x, y, 50, h);
     let hex_resp = ui.text_input("primary_hex", hex_rect, primary_hex_buf, "#RRGGBB", 9);
     if hex_resp.committed {
         if let Ok(parsed) = parse_hex_color(primary_hex_buf) {
@@ -98,13 +147,13 @@ pub fn show_toolbar(
             *last_synced_primary = parsed;
         }
     }
-    x += 60;
+    x += 53;
 
     ui.separator_v(x, y + 1, h - 2);
-    x += 5;
+    x += 4;
 
     if ui.button(
-        Rect::new(x, y, 18, h),
+        Rect::new(x, y, 17, h),
         "",
         Some(IconKind::Undo),
         false,
@@ -115,10 +164,10 @@ pub fn show_toolbar(
         let mut guard = shared_state.lock().expect("studio state lock");
         guard.undo();
     }
-    x += 20;
+    x += 18;
 
     if ui.button(
-        Rect::new(x, y, 18, h),
+        Rect::new(x, y, 17, h),
         "",
         Some(IconKind::Redo),
         false,
@@ -129,13 +178,13 @@ pub fn show_toolbar(
         let mut guard = shared_state.lock().expect("studio state lock");
         guard.redo();
     }
-    x += 22;
+    x += 19;
 
     ui.separator_v(x, y + 1, h - 2);
-    x += 5;
+    x += 4;
 
     if ui.button(
-        Rect::new(x, y, 18, h),
+        Rect::new(x, y, 17, h),
         "",
         Some(IconKind::Grid),
         viewport.show_grid,
@@ -144,10 +193,10 @@ pub fn show_toolbar(
     ) {
         viewport.show_grid = !viewport.show_grid;
     }
-    x += 20;
+    x += 18;
 
     if ui.button(
-        Rect::new(x, y, 18, h),
+        Rect::new(x, y, 17, h),
         "",
         Some(IconKind::Onion),
         viewport.onion_skin,
@@ -156,13 +205,26 @@ pub fn show_toolbar(
     ) {
         viewport.onion_skin = !viewport.onion_skin;
     }
-    x += 20;
+    x += 18;
 
-    for (label, on, tip, mx) in [
-        ("MX", mirror_x, "Symmetry: mirror strokes left/right across the canvas center (H)", true),
-        ("MY", mirror_y, "Symmetry: mirror strokes up/down across the canvas center (J)", false),
+    if ui.button(
+        Rect::new(x, y, 17, h),
+        "",
+        Some(IconKind::IsoGrid),
+        iso,
+        true,
+        Some("Isometric Mode (K): 2:1 diamond grid, Shift snaps lines to iso angles.\nTile size in View menu."),
+    ) {
+        let mut guard = shared_state.lock().expect("studio state lock");
+        guard.iso = !guard.iso;
+    }
+    x += 18;
+
+    for (icon, on, tip, mx) in [
+        (IconKind::MirrorX, mirror_x, "Symmetry: mirror strokes left/right across the canvas center (H)", true),
+        (IconKind::MirrorY, mirror_y, "Symmetry: mirror strokes up/down across the canvas center (J)", false),
     ] {
-        if ui.button(Rect::new(x, y, 20, h), label, None, on, !tile_layer, Some(tip)) {
+        if ui.button(Rect::new(x, y, 17, h), "", Some(icon), on, !tile_layer, Some(tip)) {
             let mut guard = shared_state.lock().expect("studio state lock");
             if mx {
                 guard.mirror_x = !guard.mirror_x;
@@ -171,11 +233,96 @@ pub fn show_toolbar(
             }
             guard.revision += 1;
         }
-        x += 22;
+        x += 18;
+    }
+
+    // Alpha Lock toggle
+    if ui.button(
+        Rect::new(x, y, 17, h),
+        "",
+        Some(IconKind::AlphaLock),
+        alpha_lock,
+        !tile_layer,
+        Some("Alpha Lock: only paint over existing non-transparent pixels"),
+    ) {
+        let mut guard = shared_state.lock().expect("studio state lock");
+        guard.alpha_lock = !guard.alpha_lock;
+    }
+    x += 19;
+
+    ui.separator_v(x, y + 1, h - 2);
+    x += 4;
+    let ctx_start = x;
+
+    // Contextual tool options
+    if matches!(*active_tool, ToolKind::Pencil | ToolKind::Eraser | ToolKind::Shade) {
+        if ui.button(Rect::new(x, y, 13, h), "-", None, false, brush_size > 1, Some("Smaller Brush ([)")) {
+            shared_state.lock().expect("studio state lock").set_brush_size(brush_size - 1);
+        }
+        x += 14;
+        let sz_label = format!("{}px", brush_size);
+        let th = ui.theme();
+        ui.buf.draw_text(x + 1, y + (h - 7) / 2, &sz_label, th.text);
+        x += 20;
+        if ui.button(Rect::new(x, y, 13, h), "+", None, false, brush_size < 8, Some("Larger Brush (])")) {
+            shared_state.lock().expect("studio state lock").set_brush_size(brush_size + 1);
+        }
+        x += 15;
+        if brush_size >= 3 {
+            if ui.button(
+                Rect::new(x, y, 17, h),
+                "",
+                Some(if brush_circle { IconKind::Ellipse } else { IconKind::Rect }),
+                false,
+                true,
+                Some(if brush_circle { "Brush: circle (click for square)" } else { "Brush: square (click for circle)" }),
+            ) {
+                let mut guard = shared_state.lock().expect("studio state lock");
+                guard.brush_circle = !guard.brush_circle;
+            }
+            x += 19;
+        } else if *active_tool == ToolKind::Pencil && brush_size == 1 {
+            if ui.button(
+                Rect::new(x, y, 17, h),
+                "",
+                Some(IconKind::PixelPerfect),
+                pixel_perfect,
+                !tile_layer,
+                Some("Pixel-Perfect: auto-clean L-shaped corners"),
+            ) {
+                let mut guard = shared_state.lock().expect("studio state lock");
+                guard.pixel_perfect = !guard.pixel_perfect;
+            }
+            x += 19;
+        }
+    } else if *active_tool == ToolKind::BucketFill {
+        if ui.button(
+            Rect::new(x, y, 26, h),
+            "All",
+            None,
+            !bucket_contiguous,
+            !tile_layer,
+            Some("Global Fill: replace all matching pixels on layer"),
+        ) {
+            let mut guard = shared_state.lock().expect("studio state lock");
+            guard.bucket_contiguous = !guard.bucket_contiguous;
+        }
+        x += 28;
+    } else if matches!(*active_tool, ToolKind::Rect | ToolKind::Ellipse) {
+        if ui.button(Rect::new(x, y, 17, h), "", Some(IconKind::FilledRect), shape_filled, true, Some("Filled shape (or hold Ctrl)")) {
+            let mut guard = shared_state.lock().expect("studio state lock");
+            guard.shape_filled = !guard.shape_filled;
+        }
+        x += 19;
+    }
+
+    if x != ctx_start {
+        ui.separator_v(x, y + 1, h - 2);
+        x += 4;
     }
 
     if ui.button(
-        Rect::new(x, y, 15, h),
+        Rect::new(x, y, 14, h),
         "-",
         None,
         false,
@@ -184,10 +331,10 @@ pub fn show_toolbar(
     ) {
         viewport.zoom = (viewport.zoom / 1.25).clamp(1.0, 64.0);
     }
-    x += 17;
+    x += 15;
 
     if ui.button(
-        Rect::new(x, y, 15, h),
+        Rect::new(x, y, 14, h),
         "+",
         None,
         false,
@@ -196,10 +343,10 @@ pub fn show_toolbar(
     ) {
         viewport.zoom = (viewport.zoom * 1.25).clamp(1.0, 64.0);
     }
-    x += 17;
+    x += 15;
 
     if ui.button(
-        Rect::new(x, y, 26, h),
+        Rect::new(x, y, 23, h),
         "Fit",
         None,
         false,
@@ -208,14 +355,14 @@ pub fn show_toolbar(
     ) {
         viewport.reset_view();
     }
-    x += 30;
+    x += 25;
 
     ui.separator_v(x, y + 1, h - 2);
-    x += 5;
+    x += 4;
 
     let scale_label = format!("UI {}x", *ui_scale);
     if ui.button(
-        Rect::new(x, y, 36, h),
+        Rect::new(x, y, 33, h),
         &scale_label,
         None,
         false,
@@ -227,12 +374,12 @@ pub fn show_toolbar(
     }
 
     // Right-aligned New Canvas & Export PNG buttons
-    let export_w = 54;
-    let new_w = 42;
-    let export_x = rect.right() - export_w - 5;
-    let new_x = export_x - new_w - 4;
+    let export_w = 50;
+    let new_w = 38;
+    let export_x = rect.right() - export_w - 4;
+    let new_x = export_x - new_w - 3;
 
-    if new_x > x + 40 {
+    if new_x > x + 36 {
         if ui.button(
             Rect::new(new_x, y, new_w, h),
             "New",

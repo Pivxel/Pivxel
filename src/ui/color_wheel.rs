@@ -3,7 +3,6 @@
 use crate::canvas::{RgbaColor, SharedStudioState};
 
 use super::pixui::{PixUi, Rect};
-use super::skin::{COL_OUTLINE, COL_TEXT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drag {
@@ -167,20 +166,21 @@ pub fn show_color_wheel(ui: &mut PixUi<'_>, rect: Rect, shared: &SharedStudioSta
             ui.buf.put_pixel(sq.x + px, sq.y + py, hsv_to_rgb(st.h, s, v, 255));
         }
     }
-    ui.buf.stroke_rect(Rect::new(sq.x - 1, sq.y - 1, sq.w + 2, sq.h + 2), COL_OUTLINE);
+    let th = ui.theme();
+    ui.buf.stroke_rect(Rect::new(sq.x - 1, sq.y - 1, sq.w + 2, sq.h + 2), th.outline);
 
     // Hue marker on the ring.
     let a = (st.h - 90.0).to_radians();
     let rm = (r_in + r_out) / 2.0;
     let hx = (cx + a.cos() * rm).round() as i32;
     let hy = (cy + a.sin() * rm).round() as i32;
-    ui.buf.stroke_rect(Rect::new(hx - 3, hy - 3, 7, 7), COL_OUTLINE);
-    ui.buf.stroke_rect(Rect::new(hx - 2, hy - 2, 5, 5), COL_TEXT);
+    ui.buf.stroke_rect(Rect::new(hx - 3, hy - 3, 7, 7), th.outline);
+    ui.buf.stroke_rect(Rect::new(hx - 2, hy - 2, 5, 5), th.text);
 
     // S/V marker in the square.
     let sx = sq.x + (st.s * (sq.w - 1) as f32).round() as i32;
     let sy = sq.y + ((1.0 - st.v) * (sq.h - 1) as f32).round() as i32;
-    let ring = if st.v > 0.55 { COL_OUTLINE } else { COL_TEXT };
+    let ring = if st.v > 0.55 { th.outline } else { th.text };
     ui.buf.stroke_rect(Rect::new(sx - 2, sy - 2, 5, 5), ring);
     ui.buf.set_clip(prev);
 }
@@ -193,14 +193,15 @@ pub fn color_panel_height(width: i32) -> i32 {
 /// Panel with title, wheel and the current color's hex readout.
 pub fn show_color_panel(ui: &mut PixUi<'_>, rect: Rect, shared: &SharedStudioState, st: &mut ColorWheelState) {
     ui.panel(rect);
-    ui.buf.draw_text_shadow(rect.x + 6, rect.y + 6, "COLOR", super::skin::COL_ACCENT_GOLD);
+    let th = ui.theme();
+    ui.section_header(rect.x + 6, rect.y + 6, rect.w - 12, "COLOR");
     let d = (rect.w - 10).min(rect.h - 30).max(16);
     let wheel = Rect::new(rect.x + (rect.w - d) / 2, rect.y + 16, d, d);
     show_color_wheel(ui, wheel, shared, st);
     let c = shared.lock().expect("studio state lock").primary_color;
     let sw = Rect::new(rect.x + 6, wheel.bottom() + 2, 10, 10);
     ui.draw_color_swatch(sw, c, false);
-    ui.buf.draw_text(sw.right() + 4, sw.y + 2, &c.to_hex(), COL_TEXT);
+    ui.buf.draw_text(sw.right() + 4, sw.y + 2, &c.to_hex(), th.text);
 }
 
 #[cfg(test)]

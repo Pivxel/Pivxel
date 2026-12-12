@@ -3,10 +3,10 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 
 use crate::canvas::{
-    parse_hex_color, CanvasDocument, RepaintCallback, RgbaColor, SharedStudioState, MAX_CANVAS_SIZE,
+    parse_hex_color, RepaintCallback, RgbaColor, SharedStudioState, MAX_CANVAS_SIZE,
     MIN_CANVAS_SIZE,
 };
-use crate::export::{export_frame_png_file, export_sprite_sheet_png_file};
+use crate::export::export_frame_png_file;
 
 use super::protocol::{
     parse_single_request, JsonRpcResponse, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
@@ -72,6 +72,10 @@ struct CanvasStateOutput {
     active_frame: usize,
     frame_count: usize,
     fps: u32,
+    /// Per frame: how long it shows (its own duration or 1/FPS).
+    frame_durations_ms: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<Value>,
     active_layer: String,
     revision: u64,
     layers: Vec<LayerInfo>,
@@ -95,6 +99,7 @@ pub fn tool_definitions() -> Value {
     if let Value::Array(list) = &mut tools {
         list.extend(super::art::definitions());
         list.extend(super::tiles::definitions());
+        list.extend(super::anim::definitions());
     }
     tools
 }
@@ -276,13 +281,15 @@ fn base_tool_definitions() -> Value {
         },
         {
             "name": "export_sprite_sheet",
-            "description": "Export all animation frames as a lossless nearest-neighbor PNG sprite sheet.",
+            "description": "Export animation frames as a lossless nearest-neighbor PNG sprite sheet: all frames, or only one tag's. json=true also writes <name>.json next to it (frame rects, durations, tags; Aseprite array format, which most engine importers read).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "scale": { "type": "integer", "minimum": 1, "maximum": 8 },
-                    "columns": { "type": "integer", "minimum": 1 }
+                    "columns": { "type": "integer", "minimum": 1 },
+                    "tag": { "type": "string", "description": "Only this tag's frames" },
+                    "json": { "type": "boolean", "default": false }
                 },
                 "required": ["path"]
             }
@@ -294,7 +301,7 @@ fn base_tool_definitions() -> Value {
         },
         {
             "name": "load_project",
-            "description": "Load an editable Pivxel JSON project and replace the current document.",
+            "description": "Open a Pivxel project (.pivxel/.json), a PNG, or an Aseprite file (.aseprite/.ase: layers, frames, durations, tags and palette) and replace the current document.",
             "inputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }
         },
         {
@@ -593,7 +600,7 @@ fn handle_tools_call(
         "save_project" => call_save_project(args, state),
         "load_project" => call_load_project(args, state),
         "get_canvas_state" => call_get_canvas_state(args, state),
-        other => match super::art::dispatch(other, args, state).or_else(|| super::tiles::dispatch(other, args, state)) {
+        other => match super::art::dispatch(other, args, state).or_else(|| super::tiles::dispatch(other, args, state)).or_else(|| super::anim::dispatch(other, args, state)) {
             Some(result) => result,
             None => Err((INVALID_PARAMS, format!("Unknown tool: {}", other))),
         },
@@ -943,9 +950,22 @@ fn call_export_sprite_sheet(
     if path.trim().is_empty() || !(1..=8).contains(&scale) || columns == Some(0) {
         return Ok((tool_err("Invalid sprite-sheet path, scale, or columns".to_string()), false));
     }
+    let tag = args.get("tag").and_then(|v| v.as_str());
+    let with_json = opt_bool(args, "json", false)?;
     let guard = state.lock().map_err(|_| (INVALID_PARAMS, "StudioState lock poisoned".to_string()))?;
-    match export_sprite_sheet_png_file(&guard.doc, scale, columns, Path::new(path)) {
-        Ok(()) => Ok((tool_ok(json!({"path": path, "scale": scale, "columns": columns, "frames": guard.doc.frames.len()}).to_string()), false)),
+    let frames = match crate::export::export_frames(&guard.doc, tag) {
+        Ok((sheet, _)) => sheet,
+        Err(e) => return Ok((tool_err(e), false)),
+    };
+    match crate::export::export_sprite_sheet_frames_file(&guard.doc, &frames, scale, columns, Path::new(path), with_json) {
+        Ok(json_path) => Ok((tool_ok(json!({
+            "path": path,
+            "json": json_path.map(|p| p.display().to_string()),
+            "tag": tag,
+            "scale": scale,
+            "columns": columns,
+            "frames": frames,
+        }).to_string()), false)),
         Err(e) => Ok((tool_err(e), false)),
     }
 }
@@ -976,21 +996,21 @@ fn call_load_project(
     state: &SharedStudioState,
 ) -> Result<(ToolCallResult, bool), (i64, String)> {
     let path = req_str(args, "path")?;
-    let bytes = match std::fs::read(Path::new(path)) { Ok(b) => b, Err(e) => return Ok((tool_err(format!("Failed to read project: {}", e)), false)) };
-    let doc: CanvasDocument = match serde_json::from_slice(&bytes) { Ok(d) => d, Err(e) => return Ok((tool_err(format!("Invalid Pivxel project JSON: {}", e)), false)) };
-    if let Err(e) = CanvasDocument::validate_dimensions(doc.width, doc.height) { return Ok((tool_err(e), false)); }
-    if doc.frames.is_empty() || doc.frames.iter().any(|f| f.layers.is_empty() || f.layers.iter().any(|l| l.pixels.len() != (doc.width as usize) * (doc.height as usize))) {
-        return Ok((tool_err("Project must contain at least one frame and valid layer pixel buffers".to_string()), false));
-    }
+    // .pivxel/.json projects, PNGs and .aseprite/.ase files, validated and normalized.
+    let (doc, skipped) = match crate::project::open_any_with_notes(Path::new(path)) {
+        Ok(r) => r,
+        Err(e) => return Ok((tool_err(e), false)),
+    };
     let mut guard = state.lock().map_err(|_| (INVALID_PARAMS, "StudioState lock poisoned".to_string()))?;
     guard.doc = doc;
     guard.doc.active_frame = guard.doc.active_frame.min(guard.doc.frames.len() - 1);
     guard.doc.active_layer = guard.doc.active_layer.min(guard.doc.frames[guard.doc.active_frame].layers.len() - 1);
     guard.doc.fps = guard.doc.fps.clamp(1, 24);
+    guard.doc.normalize_tags();
     guard.history.clear();
     guard.revision += 1;
     guard.last_mcp_tool = Some("load_project".to_string());
-    Ok((tool_ok(json!({"path": path, "width": guard.doc.width, "height": guard.doc.height, "frames": guard.doc.frames.len()}).to_string()), true))
+    Ok((tool_ok(json!({"path": path, "width": guard.doc.width, "height": guard.doc.height, "frames": guard.doc.frames.len(), "tags": guard.doc.tags.len(), "not_imported": skipped}).to_string()), true))
 }
 
 fn call_get_canvas_state(
@@ -1096,6 +1116,8 @@ fn call_get_canvas_state(
         active_frame: frame_idx,
         frame_count: doc.frames.len(),
         fps: doc.fps,
+        frame_durations_ms: (0..doc.frames.len()).map(|f| doc.frame_duration_ms(f)).collect(),
+        tags: super::anim::tags_json(&guard).as_array().cloned().unwrap_or_default(),
         active_layer: doc.active_layer_ref().name.clone(),
         revision: guard.revision,
         layers,

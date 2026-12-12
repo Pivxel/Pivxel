@@ -67,6 +67,41 @@ pub fn bresenham_line(x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<(i32, i32)> {
     points
 }
 
+/// Offset range `(min, max_exclusive)` for a square brush of `size` (1..=8) centered on `(0, 0)`.
+pub fn brush_bounds(size: u32) -> (i32, i32) {
+    let s = size.clamp(1, 8) as i32;
+    let start = -((s - 1) / 2);
+    (start, start + s)
+}
+
+/// Pixel offsets `(dx, dy)` covered by a brush of `size` (1..=8), square or circular.
+pub fn brush_offsets(size: u32, circle: bool) -> Vec<(i32, i32)> {
+    let s = size.clamp(1, 8);
+    let (b0, b1) = brush_bounds(s);
+    let mut out = Vec::with_capacity((s * s) as usize);
+    if !circle || s <= 2 {
+        for dy in b0..b1 {
+            for dx in b0..b1 {
+                out.push((dx, dy));
+            }
+        }
+        return out;
+    }
+    let center = (b0 + b1 - 1) as f32 * 0.5;
+    let r = s as f32 * 0.5;
+    let r2 = r * r - 0.35;
+    for dy in b0..b1 {
+        for dx in b0..b1 {
+            let fx = dx as f32 - center;
+            let fy = dy as f32 - center;
+            if fx * fx + fy * fy <= r2 {
+                out.push((dx, dy));
+            }
+        }
+    }
+    out
+}
+
 /// The pixel plus its mirror images when symmetry is on (no duplicates).
 pub fn mirrored_points(state: &StudioState, x: i32, y: i32) -> Vec<(i32, i32)> {
     let (w, h) = (state.doc.width as i32, state.doc.height as i32);
@@ -160,6 +195,8 @@ pub struct ToolController {
     selecting: bool,
     /// Shade brush: pixels already shaded in this stroke (each changes once per drag).
     shaded: std::collections::HashSet<(i32, i32)>,
+    /// Pixel-perfect pencil: points drawn in the current stroke.
+    pp_points: Vec<(i32, i32)>,
 }
 
 impl ToolController {
@@ -181,6 +218,7 @@ impl ToolController {
         self.lifted = None;
         self.selecting = false;
         self.shaded.clear();
+        self.pp_points.clear();
     }
 
     pub fn begin_stroke(
@@ -213,13 +251,38 @@ impl ToolController {
                 if state.selection.map_or(false, |s| !s.contains(x, y)) {
                     return false;
                 }
-                if let Ok(count) = state.doc.flood_fill(x, y, state.primary_color) {
-                    if count > 0 {
-                        restore_outside_selection(state, &base);
-                        state.history.push(snapshot);
-                        state.revision += 1;
-                        return true;
+                let Some(target) = state.doc.get_pixel(x, y) else {
+                    return false;
+                };
+                if state.alpha_lock && target.a == 0 {
+                    return false;
+                }
+                let count = if state.bucket_contiguous {
+                    state.doc.flood_fill(x, y, state.primary_color).unwrap_or(0)
+                } else {
+                    let fill = state.doc.constrain(state.primary_color);
+                    if target == fill {
+                        0
+                    } else {
+                        let w = state.doc.width as usize;
+                        let mut changed = 0u32;
+                        let layer = state.doc.active_layer_mut();
+                        for (idx, px) in layer.pixels.iter_mut().enumerate() {
+                            let gx = (idx % w) as i32;
+                            let gy = (idx / w) as i32;
+                            if *px == target && state.selection.map_or(true, |s| s.contains(gx, gy)) {
+                                *px = fill;
+                                changed += 1;
+                            }
+                        }
+                        changed
                     }
+                };
+                if count > 0 {
+                    restore_outside_selection(state, &base);
+                    state.history.push(snapshot);
+                    state.revision += 1;
+                    return true;
                 }
                 false
             }
@@ -233,6 +296,13 @@ impl ToolController {
                 self.stroke_revision = state.revision;
                 self.last_point = Some((x, y));
                 self.stroke_modified = false;
+                self.pp_points.clear();
+                self.layer_base = if tool == ToolKind::Pencil && state.pixel_perfect && state.brush_size == 1 {
+                    self.pp_points.push((x, y));
+                    Some(state.doc.active_layer_ref().pixels.clone())
+                } else {
+                    None
+                };
 
                 if self.put_pixel(state, x, y, color) {
                     self.stroke_modified = true;
@@ -350,6 +420,34 @@ impl ToolController {
         }
 
         for (px, py) in points {
+            if tool == ToolKind::Pencil && state.pixel_perfect && state.brush_size == 1 {
+                if self.pp_points.last().copied() != Some((px, py)) {
+                    self.pp_points.push((px, py));
+                    if self.pp_points.len() >= 3 {
+                        let n = self.pp_points.len();
+                        let a = self.pp_points[n - 3];
+                        let b = self.pp_points[n - 2];
+                        let c = self.pp_points[n - 1];
+                        let is_l_corner = (a.0 != c.0 && a.1 != c.1)
+                            && ((a.0 == b.0 && b.1 == c.1) || (a.1 == b.1 && b.0 == c.0));
+                        if is_l_corner {
+                            self.pp_points.remove(n - 2);
+                            if let Some(base) = self.layer_base.as_ref() {
+                                let w = state.doc.width as i32;
+                                let h = state.doc.height as i32;
+                                for (mx, my) in mirrored_points(state, b.0, b.1) {
+                                    if mx >= 0 && my >= 0 && mx < w && my < h {
+                                        let orig = base[(my * w + mx) as usize];
+                                        if state.doc.set_pixel(mx, my, orig) {
+                                            step_modified = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if self.put_pixel(state, px, py, color) {
                 self.stroke_modified = true;
                 step_modified = true;
@@ -367,9 +465,12 @@ impl ToolController {
     /// Shade brush: step one pixel darker (lighter with Shift) along the
     /// palette ramp, once per stroke. Transparent pixels are left alone.
     fn shade_at(&mut self, state: &mut StudioState, x: i32, y: i32) -> bool {
+        let offsets = brush_offsets(state.brush_size, state.brush_circle);
         let mut changed = false;
-        for (px, py) in mirrored_points(state, x, y) {
-            changed |= self.shade_one(state, px, py);
+        for (dx, dy) in offsets {
+            for (px, py) in mirrored_points(state, x + dx, y + dy) {
+                changed |= self.shade_one(state, px, py);
+            }
         }
         changed
     }
@@ -386,17 +487,23 @@ impl ToolController {
         next != prev && state.doc.set_pixel(x, y, next)
     }
 
-    /// Set one pixel (and its symmetry copies) unless it is outside the
-    /// selection or already that color. True when anything changed.
+    /// Set one brush footprint (and its symmetry copies) unless outside the
+    /// selection, blocked by alpha lock, or already that color. True when anything changed.
     fn put_pixel(&mut self, state: &mut StudioState, x: i32, y: i32, color: RgbaColor) -> bool {
+        let offsets = brush_offsets(state.brush_size, state.brush_circle);
         let mut changed = false;
-        for (px, py) in mirrored_points(state, x, y) {
-            if state.selection.map_or(false, |s| !s.contains(px, py)) {
-                continue;
-            }
-            if let Some(prev) = state.doc.get_pixel(px, py) {
-                if prev != color && state.doc.set_pixel(px, py, color) {
-                    changed = true;
+        for (dx, dy) in offsets {
+            for (px, py) in mirrored_points(state, x + dx, y + dy) {
+                if state.selection.map_or(false, |s| !s.contains(px, py)) {
+                    continue;
+                }
+                if let Some(prev) = state.doc.get_pixel(px, py) {
+                    if state.alpha_lock && color.a > 0 && prev.a == 0 {
+                        continue;
+                    }
+                    if prev != color && state.doc.set_pixel(px, py, color) {
+                        changed = true;
+                    }
                 }
             }
         }
@@ -411,7 +518,7 @@ impl ToolController {
         let c = state.primary_color;
         let (mut x1, mut y1) = (x, y);
         if self.shift && tool.is_shape() {
-            (x1, y1) = constrain_point(tool, start, (x, y));
+            (x1, y1) = constrain_point(tool, start, (x, y), state.iso);
         }
         let doc = &mut state.doc;
         match tool {
@@ -421,9 +528,10 @@ impl ToolController {
             ToolKind::Rect | ToolKind::Ellipse => {
                 let b = Selection::from_corners(start, (x1, y1));
                 let (bw, bh) = (b.w as i32, b.h as i32);
+                let filled = self.ctrl ^ state.shape_filled;
                 if tool == ToolKind::Ellipse {
-                    draw::ellipse(doc, b.x, b.y, bw, bh, self.ctrl, c);
-                } else if self.ctrl {
+                    draw::ellipse(doc, b.x, b.y, bw, bh, filled, c);
+                } else if filled {
                     doc.fill_rect(b.x, b.y, b.w, b.h, c);
                 } else {
                     draw::rect_outline(doc, b.x, b.y, bw, bh, c);
@@ -445,6 +553,14 @@ impl ToolController {
             let base = self.layer_base.take().unwrap_or_default();
             mirror_changes(state, &base);
             restore_outside_selection(state, &base);
+            if state.alpha_lock {
+                let layer = state.doc.active_layer_mut();
+                for (px, &orig) in layer.pixels.iter_mut().zip(base.iter()) {
+                    if orig.a == 0 {
+                        *px = orig;
+                    }
+                }
+            }
             self.layer_base = Some(base);
         }
         let changed = self.layer_base.as_ref().map_or(false, |b| *b != state.doc.active_layer_ref().pixels);
@@ -607,9 +723,27 @@ impl ToolController {
     }
 }
 
-/// Shift-drag: lines snap to 0/45/90 degrees; boxes become squares.
-fn constrain_point(tool: ToolKind, start: (i32, i32), p: (i32, i32)) -> (i32, i32) {
+/// Shift-drag: lines snap to 0/45/90 degrees (or 0/90 and 2:1 iso angles in
+/// isometric mode); boxes become squares.
+fn constrain_point(tool: ToolKind, start: (i32, i32), p: (i32, i32), iso: bool) -> (i32, i32) {
     let (dx, dy) = (p.0 - start.0, p.1 - start.1);
+    if tool == ToolKind::Line && iso {
+        // Project onto each allowed direction, snap to a whole number of
+        // steps so 2:1 lines end exactly on the pattern, keep the nearest.
+        let mut best = (0, 0);
+        let mut best_d = i64::MAX;
+        for (ux, uy) in [(1, 0), (0, 1), (2, 1), (2, -1)] {
+            let len2 = (ux * ux + uy * uy) as f32;
+            let t = ((dx * ux + dy * uy) as f32 / len2).round() as i32;
+            let (cx, cy) = (t * ux, t * uy);
+            let d = ((cx - dx) as i64).pow(2) + ((cy - dy) as i64).pow(2);
+            if d < best_d {
+                best_d = d;
+                best = (cx, cy);
+            }
+        }
+        return (start.0 + best.0, start.1 + best.1);
+    }
     if tool == ToolKind::Line {
         let (ax, ay) = (dx.abs(), dy.abs());
         if ax > ay * 2 {
@@ -727,6 +861,18 @@ mod tests {
     }
 
     #[test]
+    fn iso_mode_snaps_lines_to_two_to_one() {
+        // Near 2:1 drags land exactly on the iso diagonal, both ways.
+        assert_eq!(constrain_point(ToolKind::Line, (0, 0), (9, 4), true), (8, 4));
+        assert_eq!(constrain_point(ToolKind::Line, (0, 0), (-10, 6), true), (-10, 5));
+        // Flat and steep drags still go horizontal / vertical.
+        assert_eq!(constrain_point(ToolKind::Line, (0, 0), (10, 1), true), (10, 0));
+        assert_eq!(constrain_point(ToolKind::Line, (0, 0), (1, 10), true), (0, 10));
+        // Off: the usual 45-degree snap.
+        assert_eq!(constrain_point(ToolKind::Line, (0, 0), (9, 8), false), (9, 9));
+    }
+
+    #[test]
     fn select_move_and_clip_to_selection() {
         let mut s = StudioState::new();
         s.doc = CanvasDocument::new_canvas(8, 8, RgbaColor::TRANSPARENT).unwrap();
@@ -794,5 +940,44 @@ mod tests {
         let json = serde_json::to_string(&doc).unwrap().replace(",\"opacity\":51,\"locked\":false", "");
         let old: CanvasDocument = serde_json::from_str(&json).unwrap();
         assert_eq!(old.frames[0].layers[0].opacity, 255, "old projects load fully opaque");
+    }
+
+    #[test]
+    fn pixel_perfect_alpha_lock_circle_brush_and_global_fill() {
+        // Circle 3x3 has 5 pixels (plus shape), square 3x3 has 9
+        assert_eq!(brush_offsets(3, true).len(), 5);
+        assert_eq!(brush_offsets(3, false).len(), 9);
+
+        // Pixel-perfect cleans an L-corner (1,1)->(2,1)->(2,2) into (1,1)->(2,2)
+        let mut s = StudioState::new();
+        s.doc = CanvasDocument::new_canvas(6, 6, RgbaColor::TRANSPARENT).unwrap();
+        s.primary_color = RgbaColor::WHITE;
+        s.pixel_perfect = true;
+        let mut tc = ToolController::new();
+        assert!(tc.begin_stroke(&mut s, ToolKind::Pencil, 1, 1));
+        tc.continue_stroke(&mut s, ToolKind::Pencil, 2, 1);
+        tc.continue_stroke(&mut s, ToolKind::Pencil, 2, 2);
+        tc.end_stroke(&mut s);
+        assert_eq!(s.doc.get_pixel(1, 1), Some(RgbaColor::WHITE));
+        assert_eq!(s.doc.get_pixel(2, 1), Some(RgbaColor::TRANSPARENT));
+        assert_eq!(s.doc.get_pixel(2, 2), Some(RgbaColor::WHITE));
+
+        // Alpha lock blocks painting over transparent pixels, allows opaque
+        s.alpha_lock = true;
+        assert!(!tc.begin_stroke(&mut s, ToolKind::Pencil, 0, 0));
+        assert_eq!(s.doc.get_pixel(0, 0), Some(RgbaColor::TRANSPARENT));
+        s.primary_color = RgbaColor::rgb(255, 0, 0);
+        assert!(tc.begin_stroke(&mut s, ToolKind::Pencil, 1, 1));
+        tc.end_stroke(&mut s);
+        assert_eq!(s.doc.get_pixel(1, 1), Some(RgbaColor::rgb(255, 0, 0)));
+
+        // Global bucket fill replaces disconnected matching pixels
+        s.alpha_lock = false;
+        s.bucket_contiguous = false;
+        s.doc.set_pixel(4, 4, RgbaColor::rgb(255, 0, 0));
+        s.primary_color = RgbaColor::rgb(0, 255, 0);
+        assert!(tc.begin_stroke(&mut s, ToolKind::BucketFill, 1, 1));
+        assert_eq!(s.doc.get_pixel(1, 1), Some(RgbaColor::rgb(0, 255, 0)));
+        assert_eq!(s.doc.get_pixel(4, 4), Some(RgbaColor::rgb(0, 255, 0)));
     }
 }

@@ -2,7 +2,6 @@ use crate::canvas::{SharedStudioState, ToolKind};
 
 use super::font::{measure_text, GLYPH_H};
 use super::pixui::{PixUi, Rect};
-use super::skin::{COL_STATUS_OK, COL_STATUS_WARN, COL_TEXT, COL_TEXT_DIM};
 use super::{tool_label, CanvasViewportState, McpStatus};
 
 pub const CLAUDE_TIER_NOTICE: &str =
@@ -37,16 +36,17 @@ pub fn show_status_bar(
         g.doc.tile_at(px, py)
     });
 
+    let th = ui.theme();
     let ty = rect.y + (rect.h - GLYPH_H) / 2;
     let mut x = rect.x + 6;
 
     let dims = format!("{}x{}", width, height);
-    ui.buf.draw_text(x, ty, &dims, COL_TEXT);
+    ui.buf.draw_text(x, ty, &dims, th.text);
     x += measure_text(&dims) + 6;
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
 
-    ui.buf.draw_text(x, ty, mode.label(), COL_TEXT_DIM);
+    ui.buf.draw_text(x, ty, mode.label(), th.text_dim);
     x += measure_text(mode.label()) + 6;
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
@@ -59,30 +59,30 @@ pub fn show_status_bar(
         None => "(-,-)".to_string(),
         },
     };
-    ui.buf.draw_text(x, ty, &pos, COL_TEXT);
+    ui.buf.draw_text(x, ty, &pos, th.text);
     x += measure_text(&pos) + 6;
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
 
     let frame_str = format!("Frame {}/{}", frame + 1, frames);
-    ui.buf.draw_text(x, ty, &frame_str, COL_TEXT);
+    ui.buf.draw_text(x, ty, &frame_str, th.text);
     x += measure_text(&frame_str) + 6;
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
 
-    ui.buf.draw_text(x, ty, &layer, COL_TEXT);
+    ui.buf.draw_text(x, ty, &layer, th.text);
     x += measure_text(&layer) + 6;
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
 
     let tool_str = tool_label(active_tool);
-    ui.buf.draw_text(x, ty, tool_str, COL_TEXT);
+    ui.buf.draw_text(x, ty, tool_str, th.text);
     x += measure_text(tool_str) + 6;
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
 
     let zoom_str = format!("{}%", (viewport.zoom * 100.0).round() as i32);
-    ui.buf.draw_text(x, ty, &zoom_str, COL_TEXT);
+    ui.buf.draw_text(x, ty, &zoom_str, th.text);
     x += measure_text(&zoom_str) + 6;
     ui.separator_v(x, rect.y + 3, rect.h - 6);
     x += 6;
@@ -90,7 +90,7 @@ pub fn show_status_bar(
     match mcp_status {
         McpStatus::Listening(port) => {
             let s = format!("MCP :{}", port);
-            ui.buf.draw_text(x, ty, &s, COL_STATUS_OK);
+            ui.buf.draw_text(x, ty, &s, th.status_ok);
             let r = Rect::new(x, rect.y + 2, measure_text(&s), rect.h - 4);
             if ui.hovered(r) {
                 ui.set_tooltip(format!("MCP HTTP/SSE: http://127.0.0.1:{}
@@ -100,12 +100,12 @@ pub fn show_status_bar(
         }
         McpStatus::Off => {
             let s = "MCP: Off";
-            ui.buf.draw_text(x, ty, s, COL_TEXT_DIM);
+            ui.buf.draw_text(x, ty, s, th.text_dim);
             x += measure_text(s) + 8;
         }
         McpStatus::Unavailable(reason) => {
             let s = "MCP: Err";
-            ui.buf.draw_text(x, ty, s, COL_STATUS_WARN);
+            ui.buf.draw_text(x, ty, s, th.status_warn);
             let r = Rect::new(x, rect.y + 2, measure_text(s), rect.h - 4);
             if ui.hovered(r) {
                 ui.set_tooltip(reason.clone());
@@ -116,8 +116,8 @@ pub fn show_status_bar(
 
     if let Some(n) = notice {
         let (t, c) = match n {
-            Ok(m) => (m.as_str(), COL_STATUS_OK),
-            Err(e) => (e.as_str(), super::skin::COL_STATUS_ERR),
+            Ok(m) => (m.as_str(), th.status_ok),
+            Err(e) => (e.as_str(), th.status_err),
         };
         let nx = (rect.right() - measure_text(t) - 6).max(x + 6);
         ui.buf.draw_text(nx, ty, t, c);
@@ -129,7 +129,7 @@ pub fn show_status_bar(
     let hint = "Ctrl+N new  Ctrl+O open  Ctrl+S save  Ctrl+E export  Alt+click pick";
     let hx = rect.right() - measure_text(hint) - 6;
     if hx >= x + 6 {
-        ui.buf.draw_text(hx, ty, hint, COL_TEXT_DIM);
+        ui.buf.draw_text(hx, ty, hint, th.text_dim);
     }
 
     ui.buf.set_clip(prev_clip);

@@ -1,4 +1,5 @@
 pub mod app;
+pub mod aseprite;
 pub mod canvas;
 pub mod export;
 pub mod mcp;

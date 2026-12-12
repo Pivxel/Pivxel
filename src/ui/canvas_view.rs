@@ -1,7 +1,6 @@
-use crate::canvas::{RgbaColor, SharedStudioState, ToolController, ToolKind};
+use crate::canvas::{brush_bounds, brush_offsets, RgbaColor, SharedStudioState, ToolController, ToolKind};
 
 use super::pixui::{PixUi, Rect};
-use super::skin::{COL_ACCENT_GOLD, COL_OUTLINE, COL_WORKSPACE_BG};
 use super::{CanvasViewportState, Vec2};
 
 #[derive(Clone, Debug, Default)]
@@ -134,9 +133,9 @@ pub fn show_canvas_view(
         used_space_for_pan: false,
     };
 
-    let (doc_w, doc_h) = {
+    let (doc_w, doc_h, brush_size, brush_circle) = {
         let guard = shared_state.lock().expect("studio state lock");
-        (guard.doc.width, guard.doc.height)
+        (guard.doc.width, guard.doc.height, guard.brush_size, guard.brush_circle)
     };
 
     if cache.last_dims() != (0, 0) && (doc_w, doc_h) != cache.last_dims() {
@@ -217,6 +216,10 @@ pub fn show_canvas_view(
 
     tool_ctrl.shift = ui.input.shift;
     tool_ctrl.ctrl = ui.input.ctrl;
+    let (iso, iso_tile_w) = {
+        let g = shared_state.lock().expect("studio state lock");
+        (g.iso, g.iso_tile_w.max(4) as i32)
+    };
 
     if !space_down && !ui.modal_blocking {
         if ui.input.left_pressed && hovered {
@@ -257,7 +260,8 @@ pub fn show_canvas_view(
     // Render workspace background
     let prev_clip = ui.buf.clip_rect();
     ui.buf.set_clip(avail_rect.intersect(prev_clip));
-    ui.buf.fill_rect(avail_rect, COL_WORKSPACE_BG);
+    let th = ui.theme();
+    ui.buf.fill_rect(avail_rect, th.workspace_bg);
 
     // Subtle drop shadow behind canvas
     let shadow_rect = Rect::new(
@@ -347,6 +351,35 @@ pub fn show_canvas_view(
         }
     }
 
+    // Isometric 2:1 diamond grid. Lines x - 2y = k*tw and x + 2y = k*tw
+    // (in canvas pixels), traced one screen column at a time.
+    if iso && !vis.is_empty() {
+        let mut col = viewport.look.grid;
+        col.a = col.a.saturating_add(70);
+        let (dw, dh) = (doc_w as f32, doc_h as f32);
+        let tw = iso_tile_w as f32;
+        let k_lo = (-(2.0 * dh) / tw).floor() as i32;
+        let k_hi = ((dw + 2.0 * dh) / tw).ceil() as i32;
+        let prev = ui.buf.clip_rect();
+        ui.buf.set_clip(vis.intersect(prev));
+        for sx in vis.x..vis.right() {
+            let u = (sx as f32 + 0.5 - canvas_x) / zoom;
+            if u < 0.0 || u > dw {
+                continue;
+            }
+            for k in k_lo..=k_hi {
+                let a = k as f32 * tw;
+                for v in [(u - a) / 2.0, (a - u) / 2.0] {
+                    if (0.0..=dh).contains(&v) {
+                        let sy = (canvas_y + v * zoom).floor() as i32;
+                        ui.buf.put_pixel(sx, sy, col);
+                    }
+                }
+            }
+        }
+        ui.buf.set_clip(prev);
+    }
+
     // Crisp outer frame around canvas
     ui.buf.stroke_rect(
         Rect::new(
@@ -355,7 +388,7 @@ pub fn show_canvas_view(
             canvas_rect.w + 2,
             canvas_rect.h + 2,
         ),
-        COL_OUTLINE,
+        th.outline,
     );
 
     // Marching-ants selection outline
@@ -448,20 +481,50 @@ pub fn show_canvas_view(
                 }
             }
             let cell = Rect::new(sx(c0), sy(r0), sx(c0 + tw) - sx(c0), sy(r0 + th) - sy(r0));
-            ui.buf.stroke_rect(cell, COL_ACCENT_GOLD);
+            ui.buf.stroke_rect(cell, ui.theme().accent);
         }
         ui.buf.set_clip(prev_clip);
         return output;
     }
 
-    // Pixel hover reticle
+    // Pixel / brush hover reticle
     if let Some((hx, hy)) = viewport.hovered_pixel {
-        let rx = (canvas_x + hx as f32 * zoom).floor() as i32;
-        let ry = (canvas_y + hy as f32 * zoom).floor() as i32;
-        let rw = ((canvas_x + (hx + 1) as f32 * zoom).floor() as i32 - rx).max(1);
-        let rh = ((canvas_y + (hy + 1) as f32 * zoom).floor() as i32 - ry).max(1);
-        let px_rect = Rect::new(rx, ry, rw, rh);
-        ui.buf.stroke_rect(px_rect, COL_ACCENT_GOLD);
+        let is_brush = matches!(active_tool, ToolKind::Pencil | ToolKind::Eraser | ToolKind::Shade);
+        if is_brush && brush_circle && brush_size >= 3 {
+            let offsets = brush_offsets(brush_size, true);
+            for &(dx, dy) in &offsets {
+                let px = hx + dx;
+                let py = hy + dy;
+                let rx = (canvas_x + px as f32 * zoom).floor() as i32;
+                let ry = (canvas_y + py as f32 * zoom).floor() as i32;
+                let rw = ((canvas_x + (px + 1) as f32 * zoom).floor() as i32 - rx).max(1);
+                let rh = ((canvas_y + (py + 1) as f32 * zoom).floor() as i32 - ry).max(1);
+                if !offsets.contains(&(dx, dy - 1)) {
+                    ui.buf.fill_rect(Rect::new(rx, ry, rw, 1), th.accent);
+                }
+                if !offsets.contains(&(dx, dy + 1)) {
+                    ui.buf.fill_rect(Rect::new(rx, ry + rh - 1, rw, 1), th.accent);
+                }
+                if !offsets.contains(&(dx - 1, dy)) {
+                    ui.buf.fill_rect(Rect::new(rx, ry, 1, rh), th.accent);
+                }
+                if !offsets.contains(&(dx + 1, dy)) {
+                    ui.buf.fill_rect(Rect::new(rx + rw - 1, ry, 1, rh), th.accent);
+                }
+            }
+        } else {
+            let (b0, b1) = if is_brush {
+                brush_bounds(brush_size)
+            } else {
+                (0, 1)
+            };
+            let rx = (canvas_x + (hx + b0) as f32 * zoom).floor() as i32;
+            let ry = (canvas_y + (hy + b0) as f32 * zoom).floor() as i32;
+            let rw = ((canvas_x + (hx + b1) as f32 * zoom).floor() as i32 - rx).max(1);
+            let rh = ((canvas_y + (hy + b1) as f32 * zoom).floor() as i32 - ry).max(1);
+            let px_rect = Rect::new(rx, ry, rw, rh);
+            ui.buf.stroke_rect(px_rect, th.accent);
+        }
     }
 
     ui.buf.set_clip(prev_clip);
@@ -475,7 +538,7 @@ mod tests {
     use super::*;
     use crate::canvas::StudioState;
     use crate::ui::pixui::{InputState, PixelBuffer};
-    use crate::ui::skin::SkinAtlas;
+    use crate::ui::skin::{COL_ACCENT_GOLD, SkinAtlas};
 
     struct TestHarness {
         buf: PixelBuffer,
@@ -850,12 +913,10 @@ mod tests {
         let ry = (cy + 1.0 * zoom).floor() as i32;
         assert_eq!(h.fb_pixel(rx, ry), COL_ACCENT_GOLD);
 
-        // Grid line at x = cell 3 boundary in row 0 (away from reticle) should be darkened from WHITE
         let gx = (cx + 3.0 * zoom).floor() as i32;
         let gy = (cy + 0.5 * zoom).floor() as i32;
         assert_ne!(h.fb_pixel(gx, gy), RgbaColor::WHITE);
 
-        // Disable grid and verify cell 3 boundary is pure WHITE
         h.viewport.show_grid = false;
         h.render(ToolKind::Pencil);
         assert_eq!(h.fb_pixel(gx, gy), RgbaColor::WHITE);

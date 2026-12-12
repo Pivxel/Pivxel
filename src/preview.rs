@@ -14,6 +14,19 @@ pub enum ReferenceMode {
     Side,
 }
 
+/// Which neighbouring frames to ghost under each frame (onion skin).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnionMode {
+    Off,
+    Prev,
+    Next,
+    Both,
+}
+
+/// Ghost tints: previous frame red, next frame blue (the editor's default).
+const ONION_PREV: (u8, u8, u8) = (255, 70, 100);
+const ONION_NEXT: (u8, u8, u8) = (60, 150, 255);
+
 #[derive(Clone, Debug)]
 pub struct PreviewOptions {
     /// Frames to show, in order.
@@ -29,6 +42,8 @@ pub struct PreviewOptions {
     pub columns: u32,
     /// Show only this layer (by index) instead of the composite.
     pub layer: Option<usize>,
+    /// Ghost neighbouring frames under each frame.
+    pub onion: OnionMode,
 }
 
 pub struct Preview {
@@ -176,6 +191,29 @@ fn draw_panel(cv: &mut Canvas, ox: i32, oy: i32, p: &PanelSrc, s: u32, o: &Previ
     }
 }
 
+/// Tinted, semi-transparent copy of a neighbouring frame's pixel.
+fn ghost_tint(p: RgbaColor, tint: (u8, u8, u8)) -> RgbaColor {
+    let mix = |a: u8, b: u8| ((a as u16 + 2 * b as u16) / 3) as u8;
+    RgbaColor::new(mix(p.r, tint.0), mix(p.g, tint.1), mix(p.b, tint.2), (p.a as u16 * 120 / 255) as u8)
+}
+
+/// Puts ghost frames underneath `pixels`; the frame itself wins wherever it is opaque.
+fn with_ghosts(pixels: &[RgbaColor], ghosts: &[(usize, (u8, u8, u8), Vec<RgbaColor>)]) -> Vec<RgbaColor> {
+    pixels
+        .iter()
+        .enumerate()
+        .map(|(i, &px)| {
+            let mut c = RgbaColor::TRANSPARENT;
+            for (_, tint, g) in ghosts {
+                if let Some(&gp) = g.get(i).filter(|gp| gp.a > 0) {
+                    c = crate::canvas::blend_over(c, ghost_tint(gp, *tint));
+                }
+            }
+            crate::canvas::blend_over(c, px)
+        })
+        .collect()
+}
+
 pub fn auto_scale(w: u32, h: u32) -> u32 {
     (512 / w.max(h)).clamp(1, 32)
 }
@@ -202,11 +240,34 @@ pub fn render_preview(state: &StudioState, o: &PreviewOptions) -> Result<Preview
                 pixels = under(&pixels, r);
             }
         }
-        let title = if o.frames.len() > 1 || doc.frames.len() > 1 {
+        let prev = f.checked_sub(1).filter(|_| matches!(o.onion, OnionMode::Prev | OnionMode::Both));
+        let next = Some(f + 1)
+            .filter(|&n| n < doc.frames.len() && matches!(o.onion, OnionMode::Next | OnionMode::Both));
+        let mut ghosts = Vec::new();
+        for (g, tint) in [(prev, ONION_PREV), (next, ONION_NEXT)] {
+            if let Some(g) = g {
+                let src = match o.layer {
+                    Some(li) => doc.frames[g].layers.get(li).map(|l| l.pixels.clone()).unwrap_or_default(),
+                    None => doc.composite_frame(g)?,
+                };
+                ghosts.push((g, tint, src));
+            }
+        }
+        if !ghosts.is_empty() {
+            pixels = with_ghosts(&pixels, &ghosts);
+        }
+        let mut title = if o.frames.len() > 1 || doc.frames.len() > 1 {
             format!("FRAME {}", f)
         } else {
             format!("CANVAS {}x{}", doc.width, doc.height)
         };
+        if !ghosts.is_empty() {
+            let names: Vec<String> = ghosts
+                .iter()
+                .map(|(g, tint, _)| format!("{}{}", if *tint == ONION_PREV { "<" } else { ">" }, g))
+                .collect();
+            title.push_str(&format!(" ONION {}", names.join(" ")));
+        }
         panels.push(PanelSrc { title, w: doc.width, h: doc.height, pixels });
     }
     if o.reference == ReferenceMode::Side {
@@ -299,6 +360,7 @@ mod tests {
             background: Some(RgbaColor::WHITE),
             columns: 4,
             layer: None,
+            onion: OnionMode::Off,
         };
         let p = render_preview(&st, &o).unwrap();
         let img = image::load_from_memory(&p.png).unwrap().to_rgba8();
@@ -307,5 +369,35 @@ mod tests {
         let iy = PAD as u32 + (TEXT_H + 6) as u32 + 1;
         assert_eq!(img.get_pixel(ix + 5, iy + 5).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(ix + 15, iy + 5).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn onion_ghosts_previous_frame_under_current() {
+        let mut st = StudioState::new();
+        st.apply_create_canvas(2, 1, RgbaColor::TRANSPARENT, false).unwrap();
+        st.doc.set_pixel(0, 0, RgbaColor::rgb(0, 0, 0));
+        st.doc.frames.push(st.doc.frames[0].clone());
+        st.doc.active_frame = 1;
+        st.doc.set_pixel(0, 0, RgbaColor::TRANSPARENT);
+        st.doc.set_pixel(1, 0, RgbaColor::rgb(0, 255, 0));
+        let o = PreviewOptions {
+            frames: vec![1],
+            scale: Some(10),
+            grid: false,
+            rulers: false,
+            reference: ReferenceMode::Off,
+            background: Some(RgbaColor::WHITE),
+            columns: 4,
+            layer: None,
+            onion: OnionMode::Prev,
+        };
+        let img = image::load_from_memory(&render_preview(&st, &o).unwrap().png).unwrap().to_rgba8();
+        let ix = PAD as u32 + 1;
+        let iy = PAD as u32 + (TEXT_H + 6) as u32 + 1;
+        // Frame 1 left pixel is empty: frame 0's black pixel shows through as a red-tinted ghost.
+        let ghost = img.get_pixel(ix + 5, iy + 5).0;
+        assert!(ghost[0] > ghost[2] && ghost != [255, 255, 255, 255], "expected red ghost, got {:?}", ghost);
+        // Frame 1's own pixel is drawn untouched.
+        assert_eq!(img.get_pixel(ix + 15, iy + 5).0, [0, 255, 0, 255]);
     }
 }

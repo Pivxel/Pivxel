@@ -13,6 +13,7 @@ pub mod preferences;
 pub mod renderer;
 pub mod skin;
 pub mod status_bar;
+pub mod tag_modal;
 pub mod tilemap_ui;
 pub mod timeline_panel;
 pub mod toolbar;
@@ -28,9 +29,13 @@ pub mod layout {
     pub const TAB_H: i32 = 15;
     pub const TOOLBAR_H: i32 = 24;
     pub const STATUS_H: i32 = 16;
-    pub const TIMELINE_H: i32 = 24;
+    pub const TIMELINE_H: i32 = 36;
+    /// Vertical tool strip at the far left.
+    pub const TOOLS_W: i32 = 22;
     pub const LEFT_W: i32 = 100;
     pub const RIGHT_W: i32 = 108;
+    /// Left edge of the canvas viewport (tool strip + palette column).
+    pub const CANVAS_X: i32 = TOOLS_W + LEFT_W;
     /// Top of the tool bar (below menu + tabs).
     pub const TOOLBAR_Y: i32 = MENU_H + TAB_H;
     /// Top of the canvas / side panels.

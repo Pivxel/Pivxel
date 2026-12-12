@@ -8,7 +8,7 @@ use crate::export::{
 
 use super::font::{measure_text, GLYPH_H};
 use super::pixui::{PixUi, Rect, SimpleKey};
-use super::skin::{IconKind, COL_STATUS_ERR, COL_STATUS_OK, COL_STATUS_WARN, COL_TEXT, COL_TEXT_DIM};
+use super::skin::IconKind;
 use super::{ExportModalState, ExportMode};
 
 pub fn show_export_modal(
@@ -88,9 +88,10 @@ pub fn show_export_modal(
     }
     y += 21;
 
+    let th = ui.theme();
     // Nearest-neighbor scale presets
     ui.buf
-        .draw_text(left, y + (15 - GLYPH_H) / 2, "Scale:", COL_TEXT);
+        .draw_text(left, y + (15 - GLYPH_H) / 2, "Scale:", th.text);
     let mut sx = left + 42;
     for preset in EXPORT_SCALE_PRESETS {
         let lbl = format!("{}x", preset);
@@ -128,7 +129,7 @@ pub fn show_export_modal(
             if frame_count == 1 { "" } else { "s" },
             fps
         );
-        ui.buf.draw_text(left, y + 3, &info, COL_TEXT_DIM);
+        ui.buf.draw_text(left, y + 3, &info, th.text_dim);
         let r = Rect::new(left, y, win.w - 16, 15);
         if ui.hovered(r) {
             ui.set_tooltip(format!("Frame delay {}0 ms (set FPS in the timeline)
@@ -137,7 +138,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
         y += 18;
     } else if modal.mode == ExportMode::Cursor {
         ui.buf
-            .draw_text(left, y + (15 - GLYPH_H) / 2, "Hotspot x,y:", COL_TEXT);
+            .draw_text(left, y + (15 - GLYPH_H) / 2, "Hotspot x,y:", th.text);
         ui.text_input(
             "exp_hot",
             Rect::new(left + 78, y, 48, 15),
@@ -152,21 +153,21 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
         y += 19;
         let (out_w, out_h) = (doc_w.saturating_mul(modal.scale), doc_h.saturating_mul(modal.scale));
         match parse_hotspot(&modal.hotspot_input) {
-            None => ui.buf.draw_text(left, y, "Hotspot must look like 3,4", COL_STATUS_WARN),
+            None => ui.buf.draw_text(left, y, "Hotspot must look like 3,4", th.status_warn),
             Some((hx, hy)) if hx >= doc_w || hy >= doc_h => {
-                ui.buf.draw_text(left, y, "Hotspot is outside the sprite", COL_STATUS_WARN)
+                ui.buf.draw_text(left, y, "Hotspot is outside the sprite", th.status_warn)
             }
             Some(_) if out_w > 256 || out_h > 256 => {
-                ui.buf.draw_text(left, y, "Over 256 px: lower the scale", COL_STATUS_WARN)
+                ui.buf.draw_text(left, y, "Over 256 px: lower the scale", th.status_warn)
             }
             Some(_) => {
                 let s = format!("Out: {}x{} .cur (F{}/{})", out_w, out_h, active_frame + 1, frame_count);
-                ui.buf.draw_text(left, y, &s, COL_TEXT_DIM);
+                ui.buf.draw_text(left, y, &s, th.text_dim);
             }
         }
         y += 13;
     } else if modal.mode == ExportMode::Tilemap {
-        ui.buf.draw_text(left, y + 3, "Writes level.tmj + level.png (tileset)", COL_TEXT_DIM);
+        ui.buf.draw_text(left, y + 3, "Writes level.tmj + level.png (tileset)", th.text_dim);
         y += 18;
     } else if modal.mode == ExportMode::SingleFrame {
         let info = format!(
@@ -176,11 +177,11 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
             active_frame + 1,
             frame_count
         );
-        ui.buf.draw_text(left, y + 3, &info, COL_TEXT_DIM);
+        ui.buf.draw_text(left, y + 3, &info, th.text_dim);
         y += 18;
     } else {
         ui.buf
-            .draw_text(left, y + (15 - GLYPH_H) / 2, "Cols (blank=row):", COL_TEXT);
+            .draw_text(left, y + (15 - GLYPH_H) / 2, "Cols (blank=row):", th.text);
         ui.text_input(
             "exp_cols",
             Rect::new(left + 108, y, 48, 15),
@@ -199,7 +200,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
         match cols_preview {
             None => {
                 ui.buf
-                    .draw_text(left, y, "Cols must be >= 1", COL_STATUS_WARN);
+                    .draw_text(left, y, "Cols must be >= 1", th.status_warn);
             }
             Some(cols) => {
                 let rows = (frame_count as u32).div_ceil(cols);
@@ -208,10 +209,10 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
                 match (sw, sh) {
                     (Some(w), Some(h)) => {
                         let s = format!("Sheet: {}x{} ({}x{}, {}f)", w, h, cols, rows, frame_count);
-                        ui.buf.draw_text(left, y, &s, COL_TEXT_DIM);
+                        ui.buf.draw_text(left, y, &s, th.text_dim);
                     }
                     _ => {
-                        ui.buf.draw_text(left, y, "Dimensions overflow", COL_STATUS_ERR);
+                        ui.buf.draw_text(left, y, "Dimensions overflow", th.status_err);
                     }
                 }
             }
@@ -220,7 +221,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
     }
 
     ui.buf
-        .draw_text(left, y + (15 - GLYPH_H) / 2, "Path:", COL_TEXT);
+        .draw_text(left, y + (15 - GLYPH_H) / 2, "Path:", th.text);
     let browse_w = 46;
     let path_w = win.w - 16 - 36 - browse_w - 4;
     ui.text_input(
@@ -266,8 +267,8 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
         let prev = ui.buf.clip_rect();
         ui.buf.set_clip(win.inset(6));
         match status {
-            Ok(msg) => ui.buf.draw_text(left, y, msg, COL_STATUS_OK),
-            Err(err) => ui.buf.draw_text(left, y, err, COL_STATUS_ERR),
+            Ok(msg) => ui.buf.draw_text(left, y, msg, th.status_ok),
+            Err(err) => ui.buf.draw_text(left, y, err, th.status_err),
         }
         ui.buf.set_clip(prev);
     }
