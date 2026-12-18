@@ -39,7 +39,7 @@ pub fn show_hotkeys_modal(
     ui.draw_dim_overlay();
 
     let mw = 312;
-    let mh = 204;
+    let mh = 222;
     let mx = (ui.buf.width as i32 - mw) / 2;
     let my = ((ui.buf.height as i32 - mh) / 2).max(2);
     let win = Rect::new(mx, my, mw, mh);
@@ -98,15 +98,16 @@ pub fn show_hotkeys_modal(
         if st.listening.is_some() { th.accent } else { th.text_dim },
     );
 
-    // Two-column layout for all 13 tools (7 left, 6 right).
+    // Two-column layout.
+    let per_col = ToolHotkeys::ALL_TOOLS.len().div_ceil(2);
     let col_w = (win.w - 24) / 2;
     let row_h = 18;
     let btn_w = 52;
     let grid_y = top + GLYPH_H + 8;
 
     for (i, &tool) in ToolHotkeys::ALL_TOOLS.iter().enumerate() {
-        let col = if i < 7 { 0 } else { 1 };
-        let row = if i < 7 { i } else { i - 7 };
+        let col = (i / per_col) as i32;
+        let row = i % per_col;
         let rx = left + col * (col_w + 8);
         let ry = grid_y + (row as i32) * row_h;
 

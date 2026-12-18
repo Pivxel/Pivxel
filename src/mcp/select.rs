@@ -1,4 +1,4 @@
-//! Selection tool: rectangles, magic wand, select by color, polygons.
+//! Selection tool: rectangles, ellipses, magic wand, select by color, polygons.
 
 use serde_json::{json, Map, Value};
 
@@ -13,9 +13,9 @@ type ToolResult = Result<(ToolCallResult, bool), (i64, String)>;
 pub(super) fn definitions() -> Vec<Value> {
     vec![json!({
         "name": "select",
-        "description": "Set the selection. Drawing tools in the GUI, delete, copy/cut and 'transform' then work only on the selected pixels. Modes: 'rect' (x, y, w, h), 'magic_wand' (x, y: the pixels of that color on the active layer connected to it; contiguous=false takes every pixel of that color), 'by_color' (every pixel of 'color', or of the color at x, y, on the active layer), 'polygon' (points: [[x, y], ...] in canvas units, (0,0) = top-left corner of pixel 0; pixels whose centers are inside are selected), 'all', 'none'. op 'add' or 'subtract' combine with the current selection instead of replacing it. Returns the selection's bounds and pixel count (null when empty).",
+        "description": "Set the selection. Drawing tools in the GUI, delete, copy/cut and 'transform' then work only on the selected pixels. Modes: 'rect' (x, y, w, h), 'ellipse' (the ellipse inside the box x, y, w, h; same shape as draw_ellipse), 'magic_wand' (x, y: the pixels of that color on the active layer connected to it; contiguous=false takes every pixel of that color), 'by_color' (every pixel of 'color', or of the color at x, y, on the active layer), 'polygon' (points: [[x, y], ...] in canvas units, (0,0) = top-left corner of pixel 0; pixels whose centers are inside are selected), 'all', 'none'. op 'add' or 'subtract' combine with the current selection instead of replacing it. Returns the selection's bounds and pixel count (null when empty).",
         "inputSchema": { "type": "object", "properties": {
-            "mode": { "type": "string", "enum": ["rect", "magic_wand", "by_color", "polygon", "all", "none"] },
+            "mode": { "type": "string", "enum": ["rect", "ellipse", "magic_wand", "by_color", "polygon", "all", "none"] },
             "op": { "type": "string", "enum": ["replace", "add", "subtract"], "default": "replace" },
             "x": { "type": "integer" },
             "y": { "type": "integer" },
@@ -60,12 +60,16 @@ pub(super) fn select(args: &Map<String, Value>, state: &SharedStudioState) -> To
             return Ok((tool_ok(json!({ "selection": Value::Null }).to_string()), true));
         }
         "all" => Some(Selection::all(&g.doc)),
-        "rect" => {
+        "rect" | "ellipse" => {
             let (x, y, w, h) = (req_i32(args, "x")?, req_i32(args, "y")?, req_i32(args, "w")?, req_i32(args, "h")?);
             if w < 1 || h < 1 {
                 return Ok((tool_err("w and h must be at least 1".into()), false));
             }
-            Selection::rect(x, y, w as u32, h as u32).clamped(dw, dh)
+            if mode == "ellipse" {
+                selection::ellipse(x, y, w, h, dw, dh)
+            } else {
+                Selection::rect(x, y, w as u32, h as u32).clamped(dw, dh)
+            }
         }
         "magic_wand" | "by_color" => {
             if g.doc.is_tile_layer() {

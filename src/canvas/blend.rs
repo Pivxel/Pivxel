@@ -1,5 +1,6 @@
-//! Layer blend modes: the separable modes of the W3C Compositing and Blending
-//! spec, plus Addition and Subtract (as in Aseprite).
+//! Layer blend modes: the separable and non-separable modes of the W3C
+//! Compositing and Blending spec, plus Addition, Subtract and Divide
+//! (as in Aseprite).
 //!
 //! A layer's color is first mixed with what is under it,
 //! `Cs' = (1 - ab) * Cs + ab * B(Cb, Cs)`, then composited source-over.
@@ -25,12 +26,17 @@ pub enum BlendMode {
     SoftLight,
     Difference,
     Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
     Addition,
     Subtract,
+    Divide,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 14] = [
+    pub const ALL: [BlendMode; 19] = [
         BlendMode::Normal,
         BlendMode::Multiply,
         BlendMode::Screen,
@@ -43,8 +49,13 @@ impl BlendMode {
         BlendMode::SoftLight,
         BlendMode::Difference,
         BlendMode::Exclusion,
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
         BlendMode::Addition,
         BlendMode::Subtract,
+        BlendMode::Divide,
     ];
 
     pub fn is_normal(&self) -> bool {
@@ -66,8 +77,13 @@ impl BlendMode {
             BlendMode::SoftLight => "Soft Light",
             BlendMode::Difference => "Difference",
             BlendMode::Exclusion => "Exclusion",
+            BlendMode::Hue => "Hue",
+            BlendMode::Saturation => "Saturation",
+            BlendMode::Color => "Color",
+            BlendMode::Luminosity => "Luminosity",
             BlendMode::Addition => "Addition",
             BlendMode::Subtract => "Subtract",
+            BlendMode::Divide => "Divide",
         }
     }
 
@@ -86,8 +102,13 @@ impl BlendMode {
             BlendMode::SoftLight => "SfL",
             BlendMode::Difference => "Dif",
             BlendMode::Exclusion => "Exc",
+            BlendMode::Hue => "Hue",
+            BlendMode::Saturation => "Sat",
+            BlendMode::Color => "Clr",
+            BlendMode::Luminosity => "Lum",
             BlendMode::Addition => "Add",
             BlendMode::Subtract => "Sub",
+            BlendMode::Divide => "Div",
         }
     }
 
@@ -106,12 +127,17 @@ impl BlendMode {
             BlendMode::SoftLight => "soft_light",
             BlendMode::Difference => "difference",
             BlendMode::Exclusion => "exclusion",
+            BlendMode::Hue => "hue",
+            BlendMode::Saturation => "saturation",
+            BlendMode::Color => "color",
+            BlendMode::Luminosity => "luminosity",
             BlendMode::Addition => "addition",
             BlendMode::Subtract => "subtract",
+            BlendMode::Divide => "divide",
         }
     }
 
-    /// Accepts ids ("color_dodge"), labels ("Color Dodge") and "add"/"sub".
+    /// Accepts ids ("color_dodge"), labels ("Color Dodge") and common shorthands.
     pub fn parse(s: &str) -> Option<Self> {
         let key: String = s
             .trim()
@@ -122,13 +148,15 @@ impl BlendMode {
         match key.as_str() {
             "add" => return Some(BlendMode::Addition),
             "sub" | "subtraction" => return Some(BlendMode::Subtract),
+            "div" => return Some(BlendMode::Divide),
+            "sat" => return Some(BlendMode::Saturation),
+            "lum" => return Some(BlendMode::Luminosity),
             _ => {}
         }
         Self::ALL.into_iter().find(|m| m.id().replace('_', "") == key)
     }
 
-    /// Aseprite layer blend mode id; None for modes Pivxel lacks
-    /// (Hue, Saturation, Color, Luminosity, Divide).
+    /// Aseprite layer blend mode id; None for unknown/future ids.
     pub fn from_aseprite(id: u16) -> Option<Self> {
         Some(match id {
             0 => BlendMode::Normal,
@@ -143,8 +171,13 @@ impl BlendMode {
             9 => BlendMode::SoftLight,
             10 => BlendMode::Difference,
             11 => BlendMode::Exclusion,
+            12 => BlendMode::Hue,
+            13 => BlendMode::Saturation,
+            14 => BlendMode::Color,
+            15 => BlendMode::Luminosity,
             16 => BlendMode::Addition,
             17 => BlendMode::Subtract,
+            18 => BlendMode::Divide,
             _ => return None,
         })
     }
@@ -235,6 +268,77 @@ pub fn blend_channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
         BlendMode::Exclusion => cb + cs - 2.0 * cb * cs,
         BlendMode::Addition => (cb + cs).min(1.0),
         BlendMode::Subtract => (cb - cs).max(0.0),
+        BlendMode::Divide => {
+            if cb <= 0.0 {
+                0.0
+            } else if cs <= 0.0 || cb >= cs {
+                1.0
+            } else {
+                (cb / cs).clamp(0.0, 1.0)
+            }
+        }
+        // Non-separable modes operate on all three channels in `blend_rgb`.
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => cs,
+    }
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+fn sat(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+fn clip_color(mut c: [f32; 3]) -> [f32; 3] {
+    let l = lum(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    if n < 0.0 && (l - n).abs() > 1e-6 {
+        for ch in &mut c {
+            *ch = l + ((*ch - l) * l) / (l - n);
+        }
+    }
+    if x > 1.0 && (x - l).abs() > 1e-6 {
+        for ch in &mut c {
+            *ch = l + ((*ch - l) * (1.0 - l)) / (x - l);
+        }
+    }
+    c
+}
+
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c);
+    clip_color([c[0] + d, c[1] + d, c[2] + d])
+}
+
+fn set_sat(mut c: [f32; 3], s: f32) -> [f32; 3] {
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&a, &b| c[a].total_cmp(&c[b]));
+    let (cmin, cmid, cmax) = (order[0], order[1], order[2]);
+    if c[cmax] > c[cmin] {
+        c[cmid] = ((c[cmid] - c[cmin]) * s) / (c[cmax] - c[cmin]);
+        c[cmax] = s;
+    } else {
+        c[cmid] = 0.0;
+        c[cmax] = 0.0;
+    }
+    c[cmin] = 0.0;
+    c
+}
+
+/// B(cb, cs) for an RGB triplet with each channel in 0..=1.
+pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+    match mode {
+        BlendMode::Hue => set_lum(set_sat(cs, sat(cb)), lum(cb)),
+        BlendMode::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
+        BlendMode::Color => set_lum(cs, lum(cb)),
+        BlendMode::Luminosity => set_lum(cb, lum(cs)),
+        _ => [
+            blend_channel(mode, cb[0], cs[0]),
+            blend_channel(mode, cb[1], cs[1]),
+            blend_channel(mode, cb[2], cs[2]),
+        ],
     }
 }
 
@@ -245,12 +349,19 @@ pub fn blend_pixel(dst: RgbaColor, src: RgbaColor, mode: BlendMode) -> RgbaColor
         return blend_over(dst, src);
     }
     let ab = dst.a as f32 / 255.0;
-    let mix = |cb: u8, cs: u8| -> u8 {
-        let (b, s) = (cb as f32 / 255.0, cs as f32 / 255.0);
-        let v = (1.0 - ab) * s + ab * blend_channel(mode, b, s);
+    let cb = [dst.r as f32 / 255.0, dst.g as f32 / 255.0, dst.b as f32 / 255.0];
+    let cs = [src.r as f32 / 255.0, src.g as f32 / 255.0, src.b as f32 / 255.0];
+    let b = blend_rgb(mode, cb, cs);
+    let mix = |s: f32, bv: f32| -> u8 {
+        let v = (1.0 - ab) * s + ab * bv;
         (v * 255.0).round().clamp(0.0, 255.0) as u8
     };
-    let mixed = RgbaColor { r: mix(dst.r, src.r), g: mix(dst.g, src.g), b: mix(dst.b, src.b), a: src.a };
+    let mixed = RgbaColor {
+        r: mix(cs[0], b[0]),
+        g: mix(cs[1], b[1]),
+        b: mix(cs[2], b[2]),
+        a: src.a,
+    };
     blend_over(dst, mixed)
 }
 
@@ -317,10 +428,45 @@ mod tests {
             assert_eq!(m.cycle(false).cycle(true), m);
         }
         assert_eq!(BlendMode::parse("Color-Burn"), Some(BlendMode::ColorBurn));
-        assert_eq!(BlendMode::parse("hue"), None);
+        assert_eq!(BlendMode::parse("hue"), Some(BlendMode::Hue));
+        assert_eq!(BlendMode::parse("divide"), Some(BlendMode::Divide));
+        assert_eq!(BlendMode::parse("lum"), Some(BlendMode::Luminosity));
         assert_eq!(BlendMode::from_aseprite(6), Some(BlendMode::ColorDodge));
+        assert_eq!(BlendMode::from_aseprite(12), Some(BlendMode::Hue));
+        assert_eq!(BlendMode::from_aseprite(13), Some(BlendMode::Saturation));
+        assert_eq!(BlendMode::from_aseprite(14), Some(BlendMode::Color));
+        assert_eq!(BlendMode::from_aseprite(15), Some(BlendMode::Luminosity));
         assert_eq!(BlendMode::from_aseprite(17), Some(BlendMode::Subtract));
-        assert_eq!(BlendMode::from_aseprite(12), None);
-        assert_eq!(BlendMode::Subtract.cycle(false), BlendMode::Normal);
+        assert_eq!(BlendMode::from_aseprite(18), Some(BlendMode::Divide));
+        assert_eq!(BlendMode::from_aseprite(19), None);
+        assert_eq!(BlendMode::Divide.cycle(false), BlendMode::Normal);
+    }
+
+    #[test]
+    fn non_separable_and_divide_formulas() {
+        use BlendMode::*;
+        assert_eq!(ch(Divide, 128, 128), 255);
+        assert_eq!(ch(Divide, 64, 128), 128);
+        assert_eq!(ch(Divide, 0, 128), 0);
+        // Color mode: keeps source hue/sat with backdrop luminance.
+        let gray = RgbaColor::new(128, 128, 128, 255);
+        let red = RgbaColor::new(255, 0, 0, 255);
+        let tinted = blend_pixel(gray, red, Color);
+        assert!(tinted.r > tinted.g && tinted.g == tinted.b);
+        // Luminosity mode: keeps backdrop hue/sat with source luminance.
+        let lum_out = blend_pixel(red, gray, Luminosity);
+        assert!(lum_out.r > lum_out.g && lum_out.g == lum_out.b);
+        // Saturation mode: desaturating red with gray produces gray.
+        let desat = blend_pixel(red, gray, Saturation);
+        assert_eq!(desat.r, desat.g);
+        assert_eq!(desat.g, desat.b);
+        // Hue mode: gray backdrop stays gray (sat = 0).
+        let hue_gray = blend_pixel(gray, red, Hue);
+        assert_eq!(hue_gray.r, hue_gray.g);
+        assert_eq!(hue_gray.g, hue_gray.b);
+        // Hue mode: shifting red backdrop toward blue source changes dominant channel.
+        let blue = RgbaColor::new(0, 0, 255, 255);
+        let hue_shift = blend_pixel(red, blue, Hue);
+        assert!(hue_shift.b > hue_shift.r);
     }
 }

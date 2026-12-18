@@ -26,6 +26,7 @@ pub fn show_tool_column(
     let groups: [&[(ToolKind, IconKind, &str, &str)]; 4] = [
         &[
             (ToolKind::Pencil, IconKind::Pencil, "Pencil", ""),
+            (ToolKind::Spray, IconKind::Spray, "Spray", "  Hold to keep spraying dots"),
             (ToolKind::Eraser, IconKind::Eraser, "Eraser", ""),
             (ToolKind::Shade, IconKind::Shade, "Shade", "  Darken along the palette, Shift: lighten"),
             (ToolKind::BucketFill, IconKind::Bucket, "Bucket Fill", ""),
@@ -39,6 +40,7 @@ pub fn show_tool_column(
         ],
         &[
             (ToolKind::Select, IconKind::Select, "Select", "  Shift: add, Ctrl: subtract, Ctrl+A all, Esc clears"),
+            (ToolKind::EllipseSelect, IconKind::EllipseSelect, "Ellipse Select", "  Shift: add, Ctrl: subtract\n  Press Shift while dragging for a circle"),
             (ToolKind::Move, IconKind::Move, "Move", "  Drag or arrow keys"),
             (ToolKind::MagicWand, IconKind::MagicWand, "Magic Wand", "  Shift: add, Ctrl: subtract"),
             (ToolKind::Lasso, IconKind::Lasso, "Lasso", "  Shift: add, Ctrl: subtract"),
@@ -46,6 +48,10 @@ pub fn show_tool_column(
         &[(ToolKind::Text, IconKind::Text, "Text", "  Click to type; click existing text to edit; drag to move\n  Choose 5x7 or compact 3x5 in the toolbar; Enter adds a line")],
     ];
     let size = rect.w - 6;
+    // Small windows: flatten the buttons so every tool still fits.
+    let count = groups.iter().map(|g| g.len() as i32).sum::<i32>();
+    let room = rect.h - 6 - (groups.len() as i32 - 1) * 5;
+    let bh = (room / count - 1).clamp(11, size.max(11));
     let x = rect.x + 3;
     let mut y = rect.y + 4;
     for (gi, group) in groups.iter().enumerate() {
@@ -54,17 +60,17 @@ pub fn show_tool_column(
             y += 5;
         }
         for &(kind, icon, name, extra) in group.iter() {
-            if y + size > rect.bottom() - 2 {
+            if y + bh > rect.bottom() - 1 {
                 return;
             }
             let tip = match hotkeys.get(kind) {
                 Some(k) => format!("{} ({}){}", name, k.label(), extra),
                 None => format!("{}{}", name, extra),
             };
-            if ui.button(Rect::new(x, y, size, size), "", Some(icon), *active_tool == kind, true, Some(&tip)) {
+            if ui.button(Rect::new(x, y, size, bh), "", Some(icon), *active_tool == kind, true, Some(&tip)) {
                 *active_tool = kind;
             }
-            y += size + 1;
+            y += bh + 1;
         }
     }
 }
@@ -284,12 +290,17 @@ pub fn show_toolbar(
     let ctx_start = x;
 
     // Contextual tool options
-    if matches!(*active_tool, ToolKind::Pencil | ToolKind::Eraser | ToolKind::Shade) {
+    if matches!(*active_tool, ToolKind::Pencil | ToolKind::Eraser | ToolKind::Shade | ToolKind::Spray) {
         if ui.button(Rect::new(x, y, 13, h), "-", None, false, brush_size > 1, Some("Smaller Brush ([)")) {
             shared_state.lock().expect("studio state lock").set_brush_size(brush_size - 1);
         }
         x += 14;
-        let sz_label = format!("{}px", brush_size);
+        let sz_label = if *active_tool == ToolKind::Spray {
+            // The spray's radius.
+            format!("r{}", crate::canvas::draw::spray_radius(brush_size))
+        } else {
+            format!("{}px", brush_size)
+        };
         let th = ui.theme();
         ui.buf.draw_text(x + 1, y + (h - 7) / 2, &sz_label, th.text);
         x += 20;
@@ -297,7 +308,18 @@ pub fn show_toolbar(
             shared_state.lock().expect("studio state lock").set_brush_size(brush_size + 1);
         }
         x += 15;
-        if brush_size >= 3 {
+        if *active_tool == ToolKind::Spray {
+            let density = shared_state.lock().expect("studio state lock").spray_density;
+            let label = match density {
+                1 => "Light",
+                2 => "Medium",
+                _ => "Heavy",
+            };
+            if ui.button(Rect::new(x, y, 46, h), label, None, false, !tile_layer, Some("Spray density: click to change")) {
+                shared_state.lock().expect("studio state lock").spray_density = density % 3 + 1;
+            }
+            x += 48;
+        } else if brush_size >= 3 {
             if ui.button(
                 Rect::new(x, y, 17, h),
                 "",

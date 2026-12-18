@@ -1,3 +1,4 @@
+pub mod adjust;
 pub mod document;
 pub mod draw;
 pub mod gradient;
@@ -8,6 +9,7 @@ pub mod lint;
 pub mod palette;
 pub mod reference;
 pub mod selection;
+pub mod slices;
 pub mod sprite_ops;
 pub mod tags;
 pub mod tilemap;
@@ -17,8 +19,10 @@ pub mod blend;
 pub mod stack;
 pub mod tiled;
 
+pub use adjust::{adjust_colors, adjust_pixel, ColorAdjust};
 pub use reference::ReferenceImage;
 pub use selection::{Clip, SelectOp, Selection};
+pub use slices::{Slice, SliceRect};
 pub use tags::{AnimationTag, TagDirection};
 
 use std::sync::{Arc, Mutex};
@@ -28,9 +32,9 @@ pub use document::{
     MIN_CANVAS_SIZE,
 };
 pub use history::{History, MAX_HISTORY};
-pub use layer::{blend_over, Frame, Layer, TextFont, TextObject};
+pub use layer::{blend_over, Frame, Layer, LayerGroup, TextFont, TextObject};
 pub use palette::{parse_hex_color, Palette, PaletteFormat, RgbaColor};
-pub use tools::{bresenham_line, brush_bounds, brush_offsets, sample_eyedropper, ToolController, ToolKind};
+pub use tools::{bresenham_line, brush_bounds, brush_offsets, sample_eyedropper, ToolController, ToolKind, SPRAY_INTERVAL};
 pub use transform::Transform;
 pub use blend::BlendMode;
 pub use stack::{StackImage, StackOptions};
@@ -59,6 +63,8 @@ pub struct StudioState {
     pub selection: Option<Selection>,
     /// Pixels from the last copy or cut.
     pub clipboard: Option<Clip>,
+    /// Copied frame for timeline copy/paste (session only).
+    pub frame_clipboard: Option<Frame>,
     /// Tile the tilemap brush paints with (1-based; 0 erases).
     pub active_tile: u32,
     /// Flip/rotate flags stamped with the brush tile (tilemap::FLIP_*).
@@ -75,6 +81,8 @@ pub struct StudioState {
     pub iso_tile_w: u32,
     /// Magic wand: only connected pixels (off = every pixel of that color).
     pub wand_contiguous: bool,
+    /// Spray tool: 1 (light) to 3 (heavy).
+    pub spray_density: u32,
     /// Gradient tool: how the two colors mix (dither by default) and its shape.
     pub gradient_mode: gradient::GradientMode,
     pub gradient_shape: gradient::GradientShape,
@@ -102,6 +110,7 @@ impl Default for StudioState {
             reference: None,
             selection: None,
             clipboard: None,
+            frame_clipboard: None,
             active_tile: 1,
             tile_flags: 0,
             active_terrain: None,
@@ -110,6 +119,7 @@ impl Default for StudioState {
             iso: false,
             iso_tile_w: 16,
             wand_contiguous: true,
+            spray_density: 2,
             gradient_mode: gradient::GradientMode::Dither,
             gradient_shape: gradient::GradientShape::Linear,
             tiled: TiledMode::Off,
@@ -237,6 +247,7 @@ impl StudioState {
         let snapshot = self.doc.clone();
         let count = self.doc.flood_fill(x, y, color)?;
         if count > 0 {
+            self.sync_active_linked();
             self.history.push(snapshot);
             self.revision += 1;
         }
@@ -350,6 +361,98 @@ impl StudioState {
         Ok(())
     }
 
+    pub fn apply_move_frame_to(&mut self, from: usize, to: usize) -> Result<(), String> {
+        if from == to {
+            return Ok(());
+        }
+        let snapshot = self.doc.clone();
+        self.doc.move_frame_to(from, to)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_copy_frame(&mut self) {
+        self.frame_clipboard = Some(self.doc.frames[self.doc.active_frame].clone());
+    }
+
+    pub fn apply_paste_frame(&mut self) -> Result<(), String> {
+        let Some(frame) = self.frame_clipboard.clone() else {
+            return Err("No copied frame to paste".to_string());
+        };
+        let snapshot = self.doc.clone();
+        self.doc.paste_frame_after_active(frame)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn sync_active_linked(&mut self) -> usize {
+        self.doc.sync_linked_cel(self.doc.active_frame, self.doc.active_layer)
+    }
+
+    pub fn apply_create_group(&mut self, name: &str, parent: Option<String>) -> Result<String, String> {
+        let snapshot = self.doc.clone();
+        let msg = self.doc.create_layer_group(name, parent)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(msg)
+    }
+
+    pub fn apply_delete_group(&mut self, name: &str) -> Result<String, String> {
+        let snapshot = self.doc.clone();
+        let msg = self.doc.delete_layer_group(name)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(msg)
+    }
+
+    pub fn apply_set_layer_group(&mut self, layer_idx: usize, group: Option<String>) -> Result<(), String> {
+        let snapshot = self.doc.clone();
+        self.doc.set_layer_group(layer_idx, group)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_toggle_group_visibility(&mut self, name: &str) -> Result<bool, String> {
+        let snapshot = self.doc.clone();
+        let vis = self.doc.toggle_group_visibility(name)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(vis)
+    }
+
+    pub fn apply_toggle_group_collapsed(&mut self, name: &str) -> Result<(), String> {
+        let _ = self.doc.toggle_group_collapsed(name)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_set_group_opacity(&mut self, name: &str, opacity: u8) -> Result<(), String> {
+        let snapshot = self.doc.clone();
+        self.doc.set_group_opacity(name, opacity)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn apply_link_cels(&mut self, layer_idx: usize, from: usize, to: usize) -> Result<u32, String> {
+        let snapshot = self.doc.clone();
+        let gid = self.doc.link_layer_frames(layer_idx, from, to)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(gid)
+    }
+
+    pub fn apply_unlink_cel(&mut self, frame_idx: usize, layer_idx: usize) -> Result<(), String> {
+        let snapshot = self.doc.clone();
+        self.doc.unlink_cel(frame_idx, layer_idx)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
     pub fn apply_set_fps(&mut self, fps: u32) {
         self.doc.set_fps(fps);
         self.revision += 1;
@@ -390,6 +493,7 @@ impl StudioState {
                 Ok(0)
             }
             Ok(n) => {
+                self.sync_active_linked();
                 self.history.push(snapshot);
                 self.revision += 1;
                 Ok(n)
@@ -502,6 +606,25 @@ impl StudioState {
         } else {
             false
         }
+    }
+
+    /// Undo or redo until exactly `applied` steps are applied (0 = the oldest
+    /// state kept). Numbers past the end stop at the newest state.
+    pub fn jump_history(&mut self, applied: usize) -> bool {
+        let mut changed = false;
+        while self.history.undo_len() > applied && self.undo() {
+            changed = true;
+        }
+        while self.history.undo_len() < applied && self.redo() {
+            changed = true;
+        }
+        changed
+    }
+
+    /// Labels of every history step, oldest first. The first
+    /// `history.undo_len()` are applied; the rest can be redone.
+    pub fn history_labels(&mut self) -> Vec<String> {
+        self.history.labels(&self.doc)
     }
 }
 

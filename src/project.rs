@@ -27,6 +27,10 @@ struct PvxLayerMeta {
     tiles: Option<crate::canvas::tilemap::TileGrid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<crate::canvas::TextObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link_group: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +54,10 @@ struct PvxMeta {
     tileset: Option<crate::canvas::tilemap::Tileset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Vec<crate::canvas::AnimationTag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layer_groups: Vec<crate::canvas::LayerGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    slices: Vec<crate::canvas::Slice>,
     frames: Vec<PvxFrameMeta>,
 }
 
@@ -74,6 +82,8 @@ pub fn encode_binary_project(doc: &CanvasDocument) -> Result<Vec<u8>, String> {
         color_mode: doc.color_mode,
         tileset: doc.tileset.clone(),
         tags: doc.tags.clone(),
+        layer_groups: doc.layer_groups.clone(),
+        slices: doc.slices.clone(),
         frames: doc
             .frames
             .iter()
@@ -90,6 +100,8 @@ pub fn encode_binary_project(doc: &CanvasDocument) -> Result<Vec<u8>, String> {
                         blend: l.blend,
                         tiles: l.tiles.clone(),
                         text: l.text.clone(),
+                        group: l.group.clone(),
+                        link_group: l.link_group,
                     })
                     .collect(),
             })
@@ -185,6 +197,8 @@ pub fn decode_binary_project(bytes: &[u8]) -> Result<CanvasDocument, String> {
                 blend: lm.blend,
                 tiles: lm.tiles,
                 text: lm.text,
+                group: lm.group,
+                link_group: lm.link_group,
             });
         }
         frames.push(Frame { layers, duration_ms: fm.duration_ms });
@@ -201,6 +215,8 @@ pub fn decode_binary_project(bytes: &[u8]) -> Result<CanvasDocument, String> {
         color_mode: meta.color_mode,
         tileset: meta.tileset,
         tags: meta.tags,
+        layer_groups: meta.layer_groups,
+        slices: meta.slices,
         origin: (0, 0),
     })
 }

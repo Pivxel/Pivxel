@@ -51,6 +51,7 @@ pub fn advance_playback(
     Some(Duration::from_secs_f64(remaining))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show_timeline_panel(
     ui: &mut PixUi<'_>,
     rect: Rect,
@@ -58,12 +59,13 @@ pub fn show_timeline_panel(
     tool_ctrl: &mut ToolController,
     playback: &mut PlaybackState,
     scroll_x: &mut i32,
+    drag_frame: &mut Option<usize>,
     tag_ui: &mut TagModalState,
     audio: &mut crate::audio::TimelineAudio,
 ) {
     ui.panel(rect);
 
-    let (frame_count, active_frame, mut fps, tags, durations) = {
+    let (frame_count, active_frame, mut fps, tags, durations, has_copied_frame) = {
         let guard = shared_state.lock().expect("studio state lock");
         let d = &guard.doc;
         (
@@ -74,6 +76,7 @@ pub fn show_timeline_panel(
             (0..d.frames.len())
                 .map(|i| (d.frame_duration_ms(i), d.frames[i].duration_ms.is_some()))
                 .collect::<Vec<_>>(),
+            guard.frame_clipboard.is_some(),
         )
     };
     if tag_ui.range_anchor.is_some_and(|a| a >= frame_count) {
@@ -168,6 +171,19 @@ pub fn show_timeline_panel(
         let _ = guard.apply_delete_frame();
     }
     x += 20;
+
+    if ui.button(Rect::new(x, y, 14, h), "C", None, false, true, Some("Copy Active Frame")) {
+        let mut guard = shared_state.lock().expect("studio state lock");
+        guard.apply_copy_frame();
+    }
+    x += 15;
+
+    if ui.button(Rect::new(x, y, 14, h), "P", None, false, has_copied_frame, Some("Paste Copied Frame After Active")) {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        let _ = guard.apply_paste_frame();
+    }
+    x += 16;
 
     if ui.button(
         Rect::new(x, y, 14, h),
@@ -282,6 +298,7 @@ pub fn show_timeline_panel(
         }
     }
 
+    let mut hovered_drop: Option<usize> = None;
     let mut frame_t0 = 0.0f64;
     for idx in 0..frame_count {
         let (ms, custom) = durations[idx];
@@ -294,9 +311,16 @@ pub fn show_timeline_panel(
         if fr.right() < inner.x || fr.x > inner.right() {
             continue;
         }
+        let hov_fr = ui.hovered(fr.intersect(inner));
+        if hov_fr && ui.input.left_pressed {
+            *drag_frame = Some(idx);
+        }
+        if drag_frame.is_some() && hov_fr {
+            hovered_drop = Some(idx);
+        }
         let in_range = tag_ui.range_anchor.is_some() && (sel_from..=sel_to).contains(&idx);
         let tip = format!(
-            "F{}: {} ms{}\nShift+click: pick a range to tag or reverse",
+            "F{}: {} ms{}\nDrag to reorder | Shift+click: pick a range",
             idx + 1,
             ms,
             if custom { " (own timing)" } else { "" }
@@ -341,6 +365,26 @@ pub fn show_timeline_panel(
         // Frames with their own timing get a small dot.
         if custom {
             ui.buf.fill_rect(Rect::new(fr.right() - 4, fr.y + 2, 2, 2), th.accent);
+        }
+    }
+
+    // Drag-to-reorder insertion indicator & drop commit.
+    if let Some(from) = *drag_frame {
+        if let Some(to) = hovered_drop {
+            if to != from {
+                let bar_x = if to < from { tab_x(to) - 1 } else { tab_x(to) + tab_w };
+                ui.buf.fill_rect(Rect::new(bar_x, inner.y, 2, inner.h), th.accent);
+            }
+        }
+        if !ui.input.left_down {
+            *drag_frame = None;
+            if let Some(to) = hovered_drop {
+                if to != from && from < frame_count && to < frame_count {
+                    tool_ctrl.abort_stroke();
+                    let mut guard = shared_state.lock().expect("studio state lock");
+                    let _ = guard.apply_move_frame_to(from, to);
+                }
+            }
         }
     }
 

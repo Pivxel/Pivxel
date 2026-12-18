@@ -550,17 +550,52 @@ pub fn sprite_sheet_json(
             })
         })
         .collect();
+    let slices: Vec<_> = doc
+        .slices
+        .iter()
+        .map(|s| {
+            let mut key = json!({
+                "frame": 0,
+                "bounds": {
+                    "x": s.bounds.x * scale as i32,
+                    "y": s.bounds.y * scale as i32,
+                    "w": s.bounds.w * scale,
+                    "h": s.bounds.h * scale
+                }
+            });
+            if let Some(c) = s.center {
+                key["center"] = json!({
+                    "x": c.x * scale as i32,
+                    "y": c.y * scale as i32,
+                    "w": c.w * scale,
+                    "h": c.h * scale
+                });
+            }
+            if let Some((px, py)) = s.pivot {
+                key["pivot"] = json!({ "x": px * scale as i32, "y": py * scale as i32 });
+            }
+            json!({
+                "name": s.name,
+                "color": "#0000ffff",
+                "keys": [key]
+            })
+        })
+        .collect();
+    let mut meta = json!({
+        "app": "Pivxel",
+        "version": env!("CARGO_PKG_VERSION"),
+        "image": image_name,
+        "format": "RGBA8888",
+        "size": { "w": cols * fw, "h": rows * fh },
+        "scale": scale.to_string(),
+        "frameTags": tags
+    });
+    if !slices.is_empty() {
+        meta["slices"] = json!(slices);
+    }
     json!({
         "frames": frames,
-        "meta": {
-            "app": "Pivxel",
-            "version": env!("CARGO_PKG_VERSION"),
-            "image": image_name,
-            "format": "RGBA8888",
-            "size": { "w": cols * fw, "h": rows * fh },
-            "scale": scale.to_string(),
-            "frameTags": tags
-        }
+        "meta": meta
     })
 }
 
@@ -1097,4 +1132,134 @@ pub fn export_stack_turntable_gif_file(
     }
     std::fs::write(path, bytes).map_err(|e| format!("Failed to write turntable GIF: {}", e))?;
     Ok(info)
+}
+
+/// Generate an OpenGL tangent-space normal map (`+X right, +Y up, +Z out`)
+/// from an RGBA sprite buffer. When `use_luminance` is true, interior brightness
+/// drives surface height; otherwise a crisp silhouette bevel is computed.
+pub fn generate_normal_map(
+    width: u32,
+    height: u32,
+    pixels: &[RgbaColor],
+    strength: f32,
+    use_luminance: bool,
+) -> Vec<RgbaColor> {
+    let w = width as i32;
+    let h = height as i32;
+    let len = (width as usize).saturating_mul(height as usize);
+    let mut heightfield = vec![0.0f32; len];
+    for i in 0..len.min(pixels.len()) {
+        let p = pixels[i];
+        if p.a == 0 {
+            continue;
+        }
+        heightfield[i] = if use_luminance {
+            (0.299 * p.r as f32 + 0.587 * p.g as f32 + 0.114 * p.b as f32) / 255.0
+        } else {
+            p.a as f32 / 255.0
+        };
+    }
+
+    let sample = |x: i32, y: i32| -> f32 {
+        if x < 0 || y < 0 || x >= w || y >= h {
+            return 0.0;
+        }
+        heightfield[(y as usize) * (width as usize) + x as usize]
+    };
+
+    let s = strength.max(0.01);
+    let mut out = vec![RgbaColor::TRANSPARENT; len];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y as usize) * (width as usize) + x as usize;
+            let a = pixels.get(idx).map(|p| p.a).unwrap_or(0);
+            if a == 0 {
+                continue;
+            }
+            // 3x3 Sobel operator for smooth pixel-art gradients.
+            let tl = sample(x - 1, y - 1);
+            let tc = sample(x, y - 1);
+            let tr = sample(x + 1, y - 1);
+            let ml = sample(x - 1, y);
+            let mr = sample(x + 1, y);
+            let bl = sample(x - 1, y + 1);
+            let bc = sample(x, y + 1);
+            let br = sample(x + 1, y + 1);
+
+            let dx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+            let dy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+            // Invert dx so higher pixels to the right tilt left (+X normal facing left edge)
+            // and OpenGL +Y points up.
+            let nx = -dx * s;
+            let ny = dy * s;
+            let nz = 1.0f32;
+            let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+            let enc = |v: f32| (((v * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0)) as u8;
+            out[idx] = RgbaColor::new(enc(nx * inv_len), enc(ny * inv_len), enc(nz * inv_len), a);
+        }
+    }
+    out
+}
+
+/// Export a tangent-space normal map PNG for a frame (or sprite sheet when `sheet` is true).
+pub fn export_normal_map_png_file(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    scale: u32,
+    strength: f32,
+    use_luminance: bool,
+    sheet: bool,
+    columns: Option<u32>,
+    path: &Path,
+) -> Result<(u32, u32), String> {
+    let scale = scale.clamp(1, 8);
+    let (w, h, src) = if sheet {
+        let frames: Vec<usize> = (0..doc.frames.len()).collect();
+        let (sw, sh, bytes) = render_sprite_sheet_frames(doc, &frames, 1, columns)?;
+        let px: Vec<RgbaColor> = bytes
+            .chunks_exact(4)
+            .map(|c| RgbaColor::new(c[0], c[1], c[2], c[3]))
+            .collect();
+        (sw, sh, px)
+    } else {
+        (doc.width, doc.height, doc.composite_frame(frame_idx)?)
+    };
+    let normals = generate_normal_map(w, h, &src, strength, use_luminance);
+    let (out_w, out_h, scaled) = scale_nearest(&normals, w, h, scale)?;
+    let png = encode_rgba_png(out_w, out_h, &scaled)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+    std::fs::write(path, png).map_err(|e| format!("Failed to write normal map: {}", e))?;
+    Ok((out_w, out_h))
+}
+
+#[cfg(test)]
+mod normal_map_tests {
+    use super::*;
+
+    #[test]
+    fn normal_map_flat_interior_and_tilted_edges() {
+        // 5x5 canvas with opaque 3x3 square centered at (2, 2).
+        let mut px = vec![RgbaColor::TRANSPARENT; 25];
+        for y in 1..4 {
+            for x in 1..4 {
+                px[y * 5 + x] = RgbaColor::WHITE;
+            }
+        }
+        let n = generate_normal_map(5, 5, &px, 2.0, false);
+        // Outside remains transparent.
+        assert_eq!(n[0], RgbaColor::TRANSPARENT);
+        // Center faces straight out (+Z -> ~128, 128, 255).
+        let center = n[2 * 5 + 2];
+        assert!((center.r as i32 - 128).abs() <= 1);
+        assert!((center.g as i32 - 128).abs() <= 1);
+        assert_eq!(center.b, 255);
+        // Left edge tilts left (r < 128); right edge tilts right (r > 128).
+        assert!(n[2 * 5 + 1].r < 120);
+        assert!(n[2 * 5 + 3].r > 136);
+    }
 }

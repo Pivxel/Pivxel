@@ -104,6 +104,8 @@ pub struct ToolHotkeys {
     pub magic_wand: Option<ToolKey>,
     pub lasso: Option<ToolKey>,
     pub text: Option<ToolKey>,
+    pub ellipse_select: Option<ToolKey>,
+    pub spray: Option<ToolKey>,
 }
 
 impl Default for ToolHotkeys {
@@ -123,13 +125,16 @@ impl Default for ToolHotkeys {
             magic_wand: Some(ToolKey::new('w', false)),
             lasso: Some(ToolKey::new('q', false)),
             text: Some(ToolKey::new('t', false)),
+            ellipse_select: Some(ToolKey::new('m', true)),
+            spray: Some(ToolKey::new('b', true)),
         }
     }
 }
 
 impl ToolHotkeys {
-    pub const ALL_TOOLS: [ToolKind; 14] = [
+    pub const ALL_TOOLS: [ToolKind; 16] = [
         ToolKind::Pencil,
+        ToolKind::Spray,
         ToolKind::Eraser,
         ToolKind::Shade,
         ToolKind::BucketFill,
@@ -139,6 +144,7 @@ impl ToolHotkeys {
         ToolKind::Ellipse,
         ToolKind::Gradient,
         ToolKind::Select,
+        ToolKind::EllipseSelect,
         ToolKind::Move,
         ToolKind::MagicWand,
         ToolKind::Lasso,
@@ -161,6 +167,8 @@ impl ToolHotkeys {
             ToolKind::MagicWand => self.magic_wand,
             ToolKind::Lasso => self.lasso,
             ToolKind::Text => self.text,
+            ToolKind::EllipseSelect => self.ellipse_select,
+            ToolKind::Spray => self.spray,
         }
     }
 
@@ -180,6 +188,8 @@ impl ToolHotkeys {
             ToolKind::MagicWand => &mut self.magic_wand,
             ToolKind::Lasso => &mut self.lasso,
             ToolKind::Text => &mut self.text,
+            ToolKind::EllipseSelect => &mut self.ellipse_select,
+            ToolKind::Spray => &mut self.spray,
         }
     }
 

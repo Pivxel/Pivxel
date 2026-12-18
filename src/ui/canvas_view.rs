@@ -982,8 +982,16 @@ pub fn show_canvas_view(
     // Pixel / brush hover reticle
     if let Some((hx, hy)) = hover_raw {
         let is_brush = matches!(active_tool, ToolKind::Pencil | ToolKind::Eraser | ToolKind::Shade);
-        if is_brush && brush_circle && brush_size >= 3 {
-            let offsets = brush_offsets(brush_size, true);
+        let spray = active_tool == ToolKind::Spray;
+        if spray || (is_brush && brush_circle && brush_size >= 3) {
+            use crate::canvas::draw::{in_spray, spray_radius};
+            let r = spray_radius(brush_size);
+            let offsets: Vec<(i32, i32)> = if spray {
+                (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|&(dx, dy)| in_spray(dx, dy, r)).collect()
+            } else {
+                brush_offsets(brush_size, true)
+            };
+            let covers = |dx: i32, dy: i32| if spray { in_spray(dx, dy, r) } else { offsets.contains(&(dx, dy)) };
             for &(dx, dy) in &offsets {
                 let px = hx + dx;
                 let py = hy + dy;
@@ -991,16 +999,16 @@ pub fn show_canvas_view(
                 let ry = (canvas_y + py as f32 * zoom).floor() as i32;
                 let rw = ((canvas_x + (px + 1) as f32 * zoom).floor() as i32 - rx).max(1);
                 let rh = ((canvas_y + (py + 1) as f32 * zoom).floor() as i32 - ry).max(1);
-                if !offsets.contains(&(dx, dy - 1)) {
+                if !covers(dx, dy - 1) {
                     ui.buf.fill_rect(Rect::new(rx, ry, rw, 1), th.accent);
                 }
-                if !offsets.contains(&(dx, dy + 1)) {
+                if !covers(dx, dy + 1) {
                     ui.buf.fill_rect(Rect::new(rx, ry + rh - 1, rw, 1), th.accent);
                 }
-                if !offsets.contains(&(dx - 1, dy)) {
+                if !covers(dx - 1, dy) {
                     ui.buf.fill_rect(Rect::new(rx, ry, 1, rh), th.accent);
                 }
-                if !offsets.contains(&(dx + 1, dy)) {
+                if !covers(dx + 1, dy) {
                     ui.buf.fill_rect(Rect::new(rx + rw - 1, ry, 1, rh), th.accent);
                 }
             }

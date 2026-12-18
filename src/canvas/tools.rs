@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use super::document::CanvasDocument;
 use super::draw;
 use super::gradient;
@@ -27,12 +29,16 @@ pub enum ToolKind {
     Gradient,
     /// Place and edit crisp bitmap text on a text layer.
     Text,
+    /// Drag a box, the ellipse inside it is selected.
+    EllipseSelect,
+    /// Airbrush: scatters random dots while the button is held.
+    Spray,
 }
 
 impl ToolKind {
     /// Tools that change pixels (and so respect layer locks).
     pub fn edits_pixels(self) -> bool {
-        !matches!(self, ToolKind::Eyedropper | ToolKind::Select | ToolKind::MagicWand | ToolKind::Lasso | ToolKind::Text)
+        !matches!(self, ToolKind::Eyedropper | ToolKind::Select | ToolKind::EllipseSelect | ToolKind::MagicWand | ToolKind::Lasso | ToolKind::Text)
     }
 
     pub fn is_shape(self) -> bool {
@@ -218,7 +224,14 @@ pub struct ToolController {
     lasso: Vec<(i32, i32)>,
     /// Gradient tool: the pixels this drag may paint.
     gradient_mask: Option<Vec<bool>>,
+    /// Spray: random state (runs on across strokes, so no two bursts match)
+    /// and when the last dots landed.
+    spray_rng: u64,
+    spray_at: Option<Instant>,
 }
+
+/// Holding the spray still adds dots this often.
+pub const SPRAY_INTERVAL: Duration = Duration::from_millis(30);
 
 impl ToolController {
     pub fn new() -> Self {
@@ -263,7 +276,7 @@ impl ToolController {
         if tool.edits_pixels() && state.doc.active_layer_ref().locked {
             return false;
         }
-        if state.doc.is_tile_layer() && !matches!(tool, ToolKind::Select | ToolKind::Lasso) {
+        if state.doc.is_tile_layer() && !matches!(tool, ToolKind::Select | ToolKind::EllipseSelect | ToolKind::Lasso) {
             return self.tile_begin(state, tool, x, y);
         }
         match tool {
@@ -271,7 +284,7 @@ impl ToolController {
                 sample_eyedropper(state, x, y);
                 false
             }
-            ToolKind::Select | ToolKind::Lasso => {
+            ToolKind::Select | ToolKind::EllipseSelect | ToolKind::Lasso => {
                 self.selecting = true;
                 self.start = Some((x, y));
                 self.last_point = Some((x, y));
@@ -326,6 +339,7 @@ impl ToolController {
                 };
                 if count > 0 {
                     restore_outside_selection(state, &base);
+                    state.sync_active_linked();
                     state.history.push(snapshot);
                     state.revision += 1;
                     return true;
@@ -371,6 +385,14 @@ impl ToolController {
                     return true;
                 }
                 false
+            }
+            ToolKind::Spray => {
+                self.stroke_snapshot = Some(state.doc.clone());
+                self.stroke_revision = state.revision;
+                self.last_point = Some((x, y));
+                self.stroke_modified = false;
+                let changed = self.spray_burst(state, x, y, 2);
+                self.finish_spray_step(state, changed)
             }
             ToolKind::Line | ToolKind::Rect | ToolKind::Ellipse | ToolKind::Move => {
                 self.stroke_snapshot = Some(state.doc.clone());
@@ -422,14 +444,26 @@ impl ToolController {
             }
             return false;
         }
-        if tool == ToolKind::Select {
+        if matches!(tool, ToolKind::Select | ToolKind::EllipseSelect) {
             if let Some(start) = self.start.filter(|_| self.selecting) {
                 if Some((x, y)) != self.last_point {
                     self.last_point = Some((x, y));
                     let (w, h) = (state.doc.width as i32, state.doc.height as i32);
                     let clamp = |(px, py): (i32, i32)| (px.clamp(0, w - 1), py.clamp(0, h - 1));
-                    let rect = Selection::from_corners(clamp(start), clamp((x, y)));
-                    state.selection = Selection::combine(self.sel_base.as_ref(), Some(rect), self.sel_op);
+                    let picked = if tool == ToolKind::EllipseSelect {
+                        // Shift at the start of the drag means add; pressed
+                        // during a drag it keeps the ellipse a circle.
+                        let end = if self.shift && self.sel_op != SelectOp::Add {
+                            constrain_point(ToolKind::Ellipse, start, (x, y), false)
+                        } else {
+                            (x, y)
+                        };
+                        let b = Selection::from_corners(start, end);
+                        selection::ellipse(b.x, b.y, b.w as i32, b.h as i32, state.doc.width, state.doc.height)
+                    } else {
+                        Some(Selection::from_corners(clamp(start), clamp((x, y))))
+                    };
+                    state.selection = Selection::combine(self.sel_base.as_ref(), picked, self.sel_op);
                     return true;
                 }
             }
@@ -473,6 +507,24 @@ impl ToolController {
             }
             self.last_point = Some((x, y));
             return self.redraw_from_base(state, tool, x, y);
+        }
+
+        if tool == ToolKind::Spray {
+            let last = self.last_point.unwrap_or((x, y));
+            let mut changed = false;
+            if last == (x, y) {
+                // Held still: keep spraying at a steady rate, not once per redraw.
+                if self.spray_at.is_some_and(|t| t.elapsed() < SPRAY_INTERVAL) {
+                    return false;
+                }
+                changed = self.spray_burst(state, x, y, 1);
+            } else {
+                for (px, py) in bresenham_line(last.0, last.1, x, y).into_iter().skip(1) {
+                    changed |= self.spray_burst(state, px, py, 1);
+                }
+            }
+            self.last_point = Some((x, y));
+            return self.finish_spray_step(state, changed);
         }
 
         let color = if tool == ToolKind::Pencil {
@@ -568,23 +620,52 @@ impl ToolController {
         next != prev && state.doc.set_pixel(x, y, next)
     }
 
+    /// Scatter `times` rounds of dots around (x, y).
+    fn spray_burst(&mut self, state: &mut StudioState, x: i32, y: i32, times: u32) -> bool {
+        let radius = draw::spray_radius(state.brush_size);
+        let color = state.primary_color;
+        let mut changed = false;
+        for _ in 0..draw::spray_dots(radius, state.spray_density) * times {
+            let (dx, dy) = draw::spray_offset(&mut self.spray_rng, radius);
+            changed |= Self::put_mirrored(state, x + dx, y + dy, color);
+        }
+        self.spray_at = Some(Instant::now());
+        changed
+    }
+
+    fn finish_spray_step(&mut self, state: &mut StudioState, changed: bool) -> bool {
+        if changed {
+            self.stroke_modified = true;
+            state.revision += 1;
+            self.stroke_revision = state.revision;
+        }
+        changed
+    }
+
     /// Set one brush footprint (and its symmetry copies) unless outside the
     /// selection, blocked by alpha lock, or already that color. True when anything changed.
     fn put_pixel(&mut self, state: &mut StudioState, x: i32, y: i32, color: RgbaColor) -> bool {
         let offsets = brush_offsets(state.brush_size, state.brush_circle);
         let mut changed = false;
         for (dx, dy) in offsets {
-            for (px, py) in mirrored_points(state, x + dx, y + dy) {
-                if state.selection.as_ref().map_or(false, |s| !s.contains(px, py)) {
+            changed |= Self::put_mirrored(state, x + dx, y + dy, color);
+        }
+        changed
+    }
+
+    /// Set one pixel and its symmetry copies, under the same rules as `put_pixel`.
+    fn put_mirrored(state: &mut StudioState, x: i32, y: i32, color: RgbaColor) -> bool {
+        let mut changed = false;
+        for (px, py) in mirrored_points(state, x, y) {
+            if state.selection.as_ref().map_or(false, |s| !s.contains(px, py)) {
+                continue;
+            }
+            if let Some(prev) = state.doc.get_pixel(px, py) {
+                if state.alpha_lock && color.a > 0 && prev.a == 0 {
                     continue;
                 }
-                if let Some(prev) = state.doc.get_pixel(px, py) {
-                    if state.alpha_lock && color.a > 0 && prev.a == 0 {
-                        continue;
-                    }
-                    if prev != color && state.doc.set_pixel(px, py, color) {
-                        changed = true;
-                    }
+                if prev != color && state.doc.set_pixel(px, py, color) {
+                    changed = true;
                 }
             }
         }
@@ -714,6 +795,7 @@ impl ToolController {
 
         if let Some(snap) = snapshot {
             if state.revision == expected_revision && modified {
+                state.sync_active_linked();
                 state.history.push(snap);
                 return true;
             }

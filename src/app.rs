@@ -11,7 +11,7 @@ use winit::window::{CustomCursor, Icon, Window, WindowId};
 use crate::ui::cursors::{cursor_rgba, CursorKind};
 
 use crate::canvas::icon::window_icon_rgba;
-use crate::canvas::{CanvasDocument, RgbaColor, SharedStudioState, ToolController, ToolKind};
+use crate::canvas::{CanvasDocument, RgbaColor, SharedStudioState, ToolController, ToolKind, SPRAY_INTERVAL};
 use crate::project::{self, RecentFiles};
 use crate::ui::color_wheel::{color_panel_height, show_color_panel, ColorWheelState};
 use crate::ui::home::{show_home, show_tab_bar, HomeAction, HomeContext, TabAction, View};
@@ -23,10 +23,11 @@ use crate::ui::canvas_view::{show_canvas_view, CanvasCache};
 use crate::ui::export_modal::show_export_modal;
 use crate::ui::pixel_snap_modal::PixelSnapModalState;
 use crate::ui::stack_preview::{show_stack_preview, StackPreviewState};
+use crate::ui::history_panel::{show_history_panel, HistoryPanelState};
 use crate::ui::mini_preview::{show_mini_preview, MiniPreviewState};
 use crate::ui::effects_modal::{
-    show_outline_modal, show_remap_palette_modal, show_shade_modal, OutlineModalState,
-    RemapPaletteModalState, ShadeModalState,
+    show_color_adjust_modal, show_outline_modal, show_remap_palette_modal, show_shade_modal,
+    ColorAdjustModalState, OutlineModalState, RemapPaletteModalState, ShadeModalState,
 };
 use crate::ui::hotkeys_modal::{show_hotkeys_modal, HotkeysModalState};
 use crate::ui::layers_panel::show_layers_panel;
@@ -143,9 +144,11 @@ pub struct PivxelApp {
     pub pixel_snap_modal: PixelSnapModalState,
     pub stack_preview: StackPreviewState,
     pub mini_preview: MiniPreviewState,
+    pub history_panel: HistoryPanelState,
     pub outline_modal: OutlineModalState,
     pub shade_modal: ShadeModalState,
     pub remap_modal: RemapPaletteModalState,
+    pub color_adjust_modal: ColorAdjustModalState,
     pub hotkeys_modal: HotkeysModalState,
     pub audio: crate::audio::TimelineAudio,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
@@ -166,6 +169,7 @@ pub struct PivxelApp {
     palette_scroll: i32,
     layers_scroll: i32,
     timeline_scroll: i32,
+    timeline_drag_frame: Option<usize>,
     start_time: Instant,
 
     canvas_cache: CanvasCache,
@@ -242,9 +246,11 @@ impl PivxelApp {
             pixel_snap_modal: Default::default(),
             stack_preview: Default::default(),
             mini_preview: Default::default(),
+            history_panel: Default::default(),
             outline_modal: Default::default(),
             shade_modal: Default::default(),
             remap_modal: Default::default(),
+            color_adjust_modal: Default::default(),
             hotkeys_modal: Default::default(),
             audio: Default::default(),
             tile_dialogs: Default::default(),
@@ -264,6 +270,7 @@ impl PivxelApp {
             palette_scroll: 0,
             layers_scroll: 0,
             timeline_scroll: 0,
+            timeline_drag_frame: None,
             start_time: Instant::now(),
             canvas_cache: CanvasCache::new(),
             last_cursor_phys: None,
@@ -498,6 +505,7 @@ impl PivxelApp {
             tiled_dim: g.tiled_dim,
             stack_preview: self.stack_preview.open,
             mini_preview: self.mini_preview.open,
+            history_panel: self.history_panel.open,
             has_audio: self.audio.has_track(),
         }
     }
@@ -1072,6 +1080,9 @@ impl PivxelApp {
             ToggleMiniPreview => {
                 self.mini_preview.toggle();
             }
+            ToggleHistoryPanel => {
+                self.history_panel.open = !self.history_panel.open;
+            }
             Outline => {
                 let primary = state.lock().expect("studio state lock").primary_color;
                 self.outline_modal.open_with(primary);
@@ -1081,6 +1092,17 @@ impl PivxelApp {
             }
             RemapPalette => {
                 self.remap_modal.open_fresh();
+            }
+            ColorAdjust => {
+                self.color_adjust_modal.open_fresh();
+            }
+            InvertColors => {
+                let res = state
+                    .lock()
+                    .expect("studio state lock")
+                    .apply_invert_colors(false, false)
+                    .map(|n| format!("Inverted {} px", n));
+                self.set_notice(res);
             }
             ToolHotkeys => {
                 self.hotkeys_modal.open_with(&self.prefs.tool_hotkeys);
@@ -1125,6 +1147,8 @@ impl PivxelApp {
                                     blend: l.blend,
                                     tiles: l.tiles.as_ref().map(|t| crate::canvas::tilemap::TileGrid::new(t.cols, t.rows)),
                                     text: None,
+                                    group: l.group.clone(),
+                                    link_group: None,
                                 })
                                 .collect();
                             for _ in cur..target {
@@ -1213,7 +1237,7 @@ impl PivxelApp {
                 return;
             }
         }
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.hotkeys_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.color_adjust_modal.open || self.hotkeys_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -1234,6 +1258,7 @@ impl PivxelApp {
                     self.outline_modal.open = false;
                     self.shade_modal.open = false;
                     self.remap_modal.open = false;
+                    self.color_adjust_modal.open = false;
                     self.hotkeys_modal.open = false;
                 }
             }
@@ -1439,6 +1464,7 @@ impl PivxelApp {
             || self.outline_modal.open
             || self.shade_modal.open
             || self.remap_modal.open
+            || self.color_adjust_modal.open
             || self.hotkeys_modal.open;
         if modal_open {
             self.menu.open = None;
@@ -1452,6 +1478,9 @@ impl PivxelApp {
                 .blocks_canvas(canvas_rect, self.input.mouse_x, self.input.mouse_y)
                 || self
                     .mini_preview
+                    .blocks_canvas(canvas_rect, self.input.mouse_x, self.input.mouse_y)
+                || self
+                    .history_panel
                     .blocks_canvas(canvas_rect, self.input.mouse_x, self.input.mouse_y));
 
         // 1. Canvas viewport
@@ -1588,11 +1617,18 @@ impl PivxelApp {
                     &mut self.tool_ctrl,
                     &mut self.playback,
                     &mut self.timeline_scroll,
+                    &mut self.timeline_drag_frame,
                     &mut self.tag_modal,
                     &mut self.audio,
                 );
                 show_stack_preview(&mut ui, canvas_rect, &self.shared_state, &mut self.stack_preview);
                 show_mini_preview(&mut ui, canvas_rect, &self.shared_state, &mut self.mini_preview);
+                if let Some(step) = show_history_panel(&mut ui, canvas_rect, &self.shared_state, &mut self.history_panel) {
+                    self.text_tool.finish(&self.shared_state);
+                    *ui.focused_input = None;
+                    self.tool_ctrl.abort_stroke();
+                    self.shared_state.lock().expect("studio state lock").jump_history(step);
+                }
                 show_status_bar(
                     &mut ui,
                     status_rect,
@@ -1640,6 +1676,9 @@ impl PivxelApp {
                     effect_notice = Some(res);
                 }
                 if let Some(res) = show_remap_palette_modal(&mut ui, &self.shared_state, &mut self.remap_modal) {
+                    effect_notice = Some(res);
+                }
+                if let Some(res) = show_color_adjust_modal(&mut ui, &self.shared_state, &mut self.color_adjust_modal) {
                     effect_notice = Some(res);
                 }
                 if let Some(hk) = show_hotkeys_modal(&mut ui, &mut self.hotkeys_modal) {
@@ -1841,6 +1880,10 @@ impl PivxelApp {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+        }
+        if self.active_tool == ToolKind::Spray && self.tool_ctrl.is_stroke_active() {
+            // Keep spraying while the mouse is held still.
+            soonest = Some(soonest.map_or(SPRAY_INTERVAL, |s| s.min(SPRAY_INTERVAL)));
         }
         if let Some(wait) = soonest {
             Some(wait)

@@ -4,6 +4,35 @@ use super::blend::BlendMode;
 use super::palette::RgbaColor;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerGroup {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default = "full_opacity")]
+    pub opacity: u8,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl LayerGroup {
+    pub fn new(name: impl Into<String>, parent: Option<String>) -> Self {
+        Self {
+            name: name.into(),
+            visible: true,
+            opacity: 255,
+            collapsed: false,
+            parent,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layer {
     pub name: String,
     pub visible: bool,
@@ -25,6 +54,12 @@ pub struct Layer {
     /// project readers can still display the layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextObject>,
+    /// Optional layer group folder name (shared across frames).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// When set, cels on the same layer sharing this ID stay pixel-synced across frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_group: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +229,8 @@ impl Layer {
             blend: BlendMode::Normal,
             tiles: None,
             text: None,
+            group: None,
+            link_group: None,
         }
     }
 

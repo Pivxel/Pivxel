@@ -52,19 +52,78 @@ pub fn rect_outline(doc: &mut CanvasDocument, x: i32, y: i32, w: i32, h: i32, c:
     n
 }
 
+/// Is the center of pixel (px, py) inside the ellipse inscribed in the box
+/// [x, x+w) x [y, y+h)? Shared by the ellipse tool and elliptical selections.
+pub fn in_ellipse(px: i32, py: i32, x: i32, y: i32, w: i32, h: i32) -> bool {
+    let rx = w as f64 / 2.0;
+    let ry = h as f64 / 2.0;
+    let dx = (px as f64 + 0.5 - (x as f64 + rx)) / rx;
+    let dy = (py as f64 + 0.5 - (y as f64 + ry)) / ry;
+    dx * dx + dy * dy <= 1.0
+}
+
+/// Spray radius in pixels for a toolbar brush size (1..=8).
+pub fn spray_radius(brush_size: u32) -> i32 {
+    brush_size.clamp(1, 8) as i32 * 2
+}
+
+/// Is the offset (dx, dy) inside a spray of this radius?
+pub fn in_spray(dx: i32, dy: i32, radius: i32) -> bool {
+    dx * dx + dy * dy <= radius * radius + radius
+}
+
+/// Dots sprayed per step for a radius and a density of 1 (light) to 3 (heavy).
+pub fn spray_dots(radius: i32, density: u32) -> u32 {
+    (radius.max(1) as u32 * density.clamp(1, 3) / 2).max(1)
+}
+
+/// One random offset inside the spray circle. `rng` is advanced (splitmix64),
+/// so the same starting value always gives the same pattern.
+pub fn spray_offset(rng: &mut u64, radius: i32) -> (i32, i32) {
+    let span = (radius * 2 + 1) as u64;
+    loop {
+        *rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let dx = ((z & 0xFFFF_FFFF) % span) as i32 - radius;
+        let dy = ((z >> 32) % span) as i32 - radius;
+        if in_spray(dx, dy, radius) {
+            return (dx, dy);
+        }
+    }
+}
+
+/// Scatter random dots along a path (one point = a single burst).
+pub fn spray(doc: &mut CanvasDocument, points: &[(i32, i32)], radius: i32, density: u32, seed: u64, c: RgbaColor) -> u32 {
+    let mut rng = seed;
+    let dots = spray_dots(radius, density);
+    let mut n = 0;
+    let mut burst = |doc: &mut CanvasDocument, (x, y): (i32, i32), dots: u32| {
+        for _ in 0..dots {
+            let (dx, dy) = spray_offset(&mut rng, radius);
+            n += put(doc, x + dx, y + dy, c);
+        }
+    };
+    if let Some(&first) = points.first() {
+        burst(doc, first, dots * 4);
+    }
+    for seg in points.windows(2) {
+        for p in bresenham_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1).into_iter().skip(1) {
+            burst(doc, p, dots);
+        }
+    }
+    n
+}
+
 /// Ellipse inscribed in the box [x, x+w) x [y, y+h). Produces clean
 /// single-pixel outlines (no doubled corners) and exact fills.
 pub fn ellipse(doc: &mut CanvasDocument, x: i32, y: i32, w: i32, h: i32, filled: bool, c: RgbaColor) -> u32 {
     if w <= 0 || h <= 0 {
         return 0;
     }
-    let inside = |px: i32, py: i32| -> bool {
-        let rx = w as f64 / 2.0;
-        let ry = h as f64 / 2.0;
-        let dx = (px as f64 + 0.5 - (x as f64 + rx)) / rx;
-        let dy = (py as f64 + 0.5 - (y as f64 + ry)) / ry;
-        dx * dx + dy * dy <= 1.0
-    };
+    let inside = |px: i32, py: i32| in_ellipse(px, py, x, y, w, h);
     let mut n = 0;
     for py in y..y + h {
         for px in x..x + w {
@@ -268,7 +327,7 @@ pub fn replace_color_scoped(
     n
 }
 
-fn rgb_to_hsl(c: RgbaColor) -> (f64, f64, f64) {
+pub(crate) fn rgb_to_hsl(c: RgbaColor) -> (f64, f64, f64) {
     let r = c.r as f64 / 255.0;
     let g = c.g as f64 / 255.0;
     let b = c.b as f64 / 255.0;
@@ -290,7 +349,7 @@ fn rgb_to_hsl(c: RgbaColor) -> (f64, f64, f64) {
     (h, s, l)
 }
 
-fn hsl_to_rgb(h: f64, s: f64, l: f64, a: u8) -> RgbaColor {
+pub(crate) fn hsl_to_rgb(h: f64, s: f64, l: f64, a: u8) -> RgbaColor {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let hp = h.rem_euclid(360.0) / 60.0;
     let x = c * (1.0 - (hp % 2.0 - 1.0).abs());

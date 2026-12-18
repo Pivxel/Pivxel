@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use super::blend::blend_pixel;
-use super::layer::{with_opacity, Frame, Layer};
+use super::layer::{with_opacity, Frame, Layer, LayerGroup};
 use super::palette::{Palette, RgbaColor};
 
 pub const MIN_CANVAS_SIZE: u32 = 1;
@@ -68,6 +68,12 @@ pub struct CanvasDocument {
     /// Named frame ranges ("idle", "walk").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<super::tags::AnimationTag>,
+    /// Layer groups (folders) with shared visibility, opacity, and collapse state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_groups: Vec<LayerGroup>,
+    /// Named slices with optional 9-slice inner bounds and pivot points.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slices: Vec<super::slices::Slice>,
     /// Where this canvas's top-left sits relative to the canvas before any crops
     /// (session only). Undo/redo use it to keep the reference image aligned.
     #[serde(skip)]
@@ -95,6 +101,8 @@ impl Default for CanvasDocument {
             color_mode: ColorMode::Rgba,
             tileset: None,
             tags: Vec::new(),
+            layer_groups: Vec::new(),
+            slices: Vec::new(),
             origin: (0, 0),
         }
     }
@@ -129,6 +137,8 @@ impl CanvasDocument {
             color_mode: ColorMode::Rgba,
             tileset: None,
             tags: Vec::new(),
+            layer_groups: Vec::new(),
+            slices: Vec::new(),
             origin: (0, 0),
         })
     }
@@ -587,6 +597,8 @@ impl CanvasDocument {
                 blend: l.blend,
                 tiles: l.tiles.as_ref().map(|g| super::tilemap::TileGrid::new(g.cols, g.rows)),
                 text: None,
+                group: l.group.clone(),
+                link_group: None,
                 pixels: vec![
                     RgbaColor::TRANSPARENT;
                     (self.width as usize).saturating_mul(self.height as usize)
@@ -641,6 +653,282 @@ impl CanvasDocument {
         Ok(())
     }
 
+    /// Move frame at `from` to index `to`, shifting intermediate frames cleanly.
+    pub fn move_frame_to(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let len = self.frames.len();
+        if from >= len || to >= len {
+            return Err(format!("Frame index out of range (0..{})", len));
+        }
+        if from == to {
+            return Ok(());
+        }
+        let frame = self.frames.remove(from);
+        self.frames.insert(to, frame);
+        self.active_frame = to;
+        Ok(())
+    }
+
+    /// Insert a copied frame right after `active_frame`, preserving layer structure.
+    pub fn paste_frame_after_active(&mut self, mut frame: Frame) -> Result<(), String> {
+        let len = (self.width as usize).saturating_mul(self.height as usize);
+        let target_layers = self.frames[0].layers.len();
+        if frame.layers.len() != target_layers || frame.layers.iter().any(|l| l.pixels.len() != len) {
+            return Err("Copied frame does not match current canvas size or layers".to_string());
+        }
+        // Keep current group/name metadata aligned with the document.
+        for (idx, layer) in frame.layers.iter_mut().enumerate() {
+            let tmpl = &self.frames[0].layers[idx];
+            layer.name = tmpl.name.clone();
+            layer.group = tmpl.group.clone();
+            layer.link_group = None;
+        }
+        let insert_idx = self.active_frame + 1;
+        self.frames.insert(insert_idx, frame);
+        self.tags_frame_inserted_after(self.active_frame);
+        self.active_frame = insert_idx;
+        Ok(())
+    }
+
+    // ---------------- Layer groups ----------------
+
+    pub fn layer_group(&self, name: &str) -> Option<&LayerGroup> {
+        self.layer_groups.iter().find(|g| g.name == name)
+    }
+
+    pub fn layer_group_mut(&mut self, name: &str) -> Option<&mut LayerGroup> {
+        self.layer_groups.iter_mut().find(|g| g.name == name)
+    }
+
+    /// Effective visibility accounting for all ancestor layer groups.
+    pub fn effective_layer_visibility(&self, layer: &Layer) -> bool {
+        if !layer.visible {
+            return false;
+        }
+        let mut cur = layer.group.as_deref();
+        let mut guard = 0usize;
+        while let Some(name) = cur {
+            if guard > 32 {
+                break;
+            }
+            guard += 1;
+            let Some(g) = self.layer_group(name) else { break };
+            if !g.visible {
+                return false;
+            }
+            cur = g.parent.as_deref();
+        }
+        true
+    }
+
+    /// Effective opacity (0..=255) multiplying all ancestor group opacities.
+    pub fn effective_layer_opacity(&self, layer: &Layer) -> u8 {
+        let mut op = layer.opacity as u32;
+        let mut cur = layer.group.as_deref();
+        let mut guard = 0usize;
+        while let Some(name) = cur {
+            if guard > 32 {
+                break;
+            }
+            guard += 1;
+            let Some(g) = self.layer_group(name) else { break };
+            op = (op * g.opacity as u32 + 127) / 255;
+            cur = g.parent.as_deref();
+        }
+        op.min(255) as u8
+    }
+
+    /// Nesting depth of a layer (0 = ungrouped).
+    pub fn layer_depth(&self, layer: &Layer) -> usize {
+        let mut depth = 0usize;
+        let mut cur = layer.group.as_deref();
+        while let Some(name) = cur {
+            if depth > 32 {
+                break;
+            }
+            depth += 1;
+            cur = self.layer_group(name).and_then(|g| g.parent.as_deref());
+        }
+        depth
+    }
+
+    /// True if any ancestor group of this layer is collapsed in the Layers panel.
+    pub fn is_layer_in_collapsed_group(&self, layer: &Layer) -> bool {
+        let mut cur = layer.group.as_deref();
+        let mut guard = 0usize;
+        while let Some(name) = cur {
+            if guard > 32 {
+                break;
+            }
+            guard += 1;
+            let Some(g) = self.layer_group(name) else { break };
+            if g.collapsed {
+                return true;
+            }
+            cur = g.parent.as_deref();
+        }
+        false
+    }
+
+    pub fn create_layer_group(&mut self, name: &str, parent: Option<String>) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Group name cannot be empty".to_string());
+        }
+        if self.layer_groups.iter().any(|g| g.name == name) {
+            return Err(format!("Group '{}' already exists", name));
+        }
+        if let Some(ref p) = parent {
+            if p == name || self.layer_group(p).is_none() {
+                return Err(format!("Parent group '{}' not found", p));
+            }
+        }
+        self.layer_groups.push(LayerGroup::new(name, parent));
+        Ok(format!("Created group '{}'", name))
+    }
+
+    pub fn delete_layer_group(&mut self, name: &str) -> Result<String, String> {
+        let pos = self
+            .layer_groups
+            .iter()
+            .position(|g| g.name == name)
+            .ok_or_else(|| format!("Group '{}' not found", name))?;
+        let removed = self.layer_groups.remove(pos);
+        // Reparent child groups and child layers to the removed group's parent.
+        for g in &mut self.layer_groups {
+            if g.parent.as_deref() == Some(name) {
+                g.parent = removed.parent.clone();
+            }
+        }
+        for frame in &mut self.frames {
+            for layer in &mut frame.layers {
+                if layer.group.as_deref() == Some(name) {
+                    layer.group = removed.parent.clone();
+                }
+            }
+        }
+        Ok(format!("Removed group '{}'", name))
+    }
+
+    pub fn set_layer_group(&mut self, layer_idx: usize, group: Option<String>) -> Result<(), String> {
+        if layer_idx >= self.frames[0].layers.len() {
+            return Err(format!("Layer index {} out of range", layer_idx));
+        }
+        if let Some(ref name) = group {
+            if self.layer_group(name).is_none() {
+                return Err(format!("Group '{}' not found", name));
+            }
+        }
+        for frame in &mut self.frames {
+            frame.layers[layer_idx].group = group.clone();
+        }
+        Ok(())
+    }
+
+    pub fn toggle_group_visibility(&mut self, name: &str) -> Result<bool, String> {
+        let g = self
+            .layer_group_mut(name)
+            .ok_or_else(|| format!("Group '{}' not found", name))?;
+        g.visible = !g.visible;
+        Ok(g.visible)
+    }
+
+    pub fn toggle_group_collapsed(&mut self, name: &str) -> Result<bool, String> {
+        let g = self
+            .layer_group_mut(name)
+            .ok_or_else(|| format!("Group '{}' not found", name))?;
+        g.collapsed = !g.collapsed;
+        Ok(g.collapsed)
+    }
+
+    pub fn set_group_opacity(&mut self, name: &str, opacity: u8) -> Result<(), String> {
+        let g = self
+            .layer_group_mut(name)
+            .ok_or_else(|| format!("Group '{}' not found", name))?;
+        g.opacity = opacity;
+        Ok(())
+    }
+
+    // ---------------- Linked cels ----------------
+
+    pub fn next_link_group_id(&self) -> u32 {
+        let max_id = self
+            .frames
+            .iter()
+            .flat_map(|f| f.layers.iter())
+            .filter_map(|l| l.link_group)
+            .max()
+            .unwrap_or(0);
+        max_id.saturating_add(1)
+    }
+
+    /// Link cels for `layer_idx` across frames `from..=to`, copying `from`'s
+    /// pixels (and tiles/text) to the linked frames. Returns the link group ID.
+    pub fn link_layer_frames(&mut self, layer_idx: usize, from: usize, to: usize) -> Result<u32, String> {
+        let fcount = self.frames.len();
+        if layer_idx >= self.frames[0].layers.len() {
+            return Err(format!("Layer index {} out of range", layer_idx));
+        }
+        if fcount < 2 {
+            return Err("Need at least 2 frames to link cels".to_string());
+        }
+        let (lo, hi) = (from.min(to), from.max(to));
+        if hi >= fcount || lo == hi {
+            return Err(format!("Invalid frame range {}..={} (have {} frames)", lo, hi, fcount));
+        }
+        let gid = self.frames[from].layers[layer_idx]
+            .link_group
+            .unwrap_or_else(|| self.next_link_group_id());
+        let src_pixels = self.frames[from].layers[layer_idx].pixels.clone();
+        let src_tiles = self.frames[from].layers[layer_idx].tiles.clone();
+        let src_text = self.frames[from].layers[layer_idx].text.clone();
+        for fi in lo..=hi {
+            let l = &mut self.frames[fi].layers[layer_idx];
+            l.link_group = Some(gid);
+            l.pixels = src_pixels.clone();
+            l.tiles = src_tiles.clone();
+            l.text = src_text.clone();
+        }
+        Ok(gid)
+    }
+
+    /// Break the link on a single cel without losing its pixels.
+    pub fn unlink_cel(&mut self, frame_idx: usize, layer_idx: usize) -> Result<(), String> {
+        if frame_idx >= self.frames.len() || layer_idx >= self.frames[0].layers.len() {
+            return Err("Frame or layer index out of range".to_string());
+        }
+        self.frames[frame_idx].layers[layer_idx].link_group = None;
+        Ok(())
+    }
+
+    /// Copy pixels (and tiles/text) from `(frame_idx, layer_idx)` to every other
+    /// frame on the same layer that shares its `link_group`. Returns synced count.
+    pub fn sync_linked_cel(&mut self, frame_idx: usize, layer_idx: usize) -> usize {
+        if frame_idx >= self.frames.len() || layer_idx >= self.frames[0].layers.len() {
+            return 0;
+        }
+        let Some(gid) = self.frames[frame_idx].layers[layer_idx].link_group else {
+            return 0;
+        };
+        let src_pixels = self.frames[frame_idx].layers[layer_idx].pixels.clone();
+        let src_tiles = self.frames[frame_idx].layers[layer_idx].tiles.clone();
+        let src_text = self.frames[frame_idx].layers[layer_idx].text.clone();
+        let mut synced = 0usize;
+        for (fi, frame) in self.frames.iter_mut().enumerate() {
+            if fi == frame_idx {
+                continue;
+            }
+            if let Some(target) = frame.layers.get_mut(layer_idx) {
+                if target.link_group == Some(gid) {
+                    target.pixels = src_pixels.clone();
+                    target.tiles = src_tiles.clone();
+                    target.text = src_text.clone();
+                    synced += 1;
+                }
+            }
+        }
+        synced
+    }
+
     pub fn set_fps(&mut self, fps: u32) {
         self.fps = fps.clamp(1, 24);
     }
@@ -652,8 +940,9 @@ impl CanvasDocument {
         let idx = (y as usize) * (self.width as usize) + (x as usize);
         let mut out = RgbaColor::TRANSPARENT;
         for layer in &self.frames[frame_idx].layers {
-            if layer.visible {
-                out = blend_pixel(out, with_opacity(layer.pixels[idx], layer.opacity), layer.blend);
+            if self.effective_layer_visibility(layer) {
+                let eff_op = self.effective_layer_opacity(layer);
+                out = blend_pixel(out, with_opacity(layer.pixels[idx], eff_op), layer.blend);
             }
         }
         Some(out)
@@ -670,11 +959,12 @@ impl CanvasDocument {
         let len = (self.width as usize).saturating_mul(self.height as usize);
         let mut out = vec![RgbaColor::TRANSPARENT; len];
         for layer in &self.frames[frame_idx].layers {
-            if !layer.visible {
+            if !self.effective_layer_visibility(layer) {
                 continue;
             }
+            let eff_op = self.effective_layer_opacity(layer);
             for (dst, &src) in out.iter_mut().zip(layer.pixels.iter()) {
-                *dst = blend_pixel(*dst, with_opacity(src, layer.opacity), layer.blend);
+                *dst = blend_pixel(*dst, with_opacity(src, eff_op), layer.blend);
             }
         }
         Ok(out)

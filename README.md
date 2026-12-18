@@ -67,7 +67,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Palette Import & Export**: Load and save palettes as GIMP / Aseprite `.gpl`, JASC `.pal` or plain `.hex` (what Lospec downloads) from the palette panel or the Sprite menu.
 - **Merge, Flatten, Crop & Reverse**: Layer > Merge Down and Flatten keep the look of the layers (opacity baked in, hidden layers left out). Sprite > Crop to Selection and Autocrop trim every frame and layer and keep the reference image, tilemaps and tags in place. Frame > Reverse Frames flips the Shift+clicked range (or every frame), with tags and frame timings following their frames.
 - **Replace Color**: Sprite > Replace Color… swaps one color for another (starting from the primary and secondary colors) with a tolerance, on the active layer or all layers, in the active frame or all frames, as one undo step.
-- **Magic Wand, Lasso & Shaped Selections**: Selections can be any shape. Magic Wand (`W`) picks connected pixels of one color, or every pixel of that color; Lasso (`Q`) selects inside a freehand loop. `Shift` adds and `Ctrl` subtracts with any selection tool. Move, cut / copy, delete, the Transform menu and drawing tools all follow the shape, and the `select` MCP tool does the same for Claude.
+- **Magic Wand, Lasso & Shaped Selections**: Selections can be any shape. Ellipse Select (`Shift+M`) selects the ellipse inside a dragged box, Magic Wand (`W`) picks connected pixels of one color, or every pixel of that color; Lasso (`Q`) selects inside a freehand loop. `Shift` adds and `Ctrl` subtracts with any selection tool. Move, cut / copy, delete, the Transform menu and drawing tools all follow the shape, and the `select` MCP tool does the same for Claude.
 - **Sprite Sheet Import**: File > Import Sprite Sheet… cuts a PNG into frames by cell size or columns × rows, with offset and padding, a live frame count, and an option to skip empty cells. If an Aseprite or TexturePacker JSON (array or hash, like Pivxel's own sheet export) sits next to the PNG, its frame rects, durations and tags are used instead. Also `pivxel-cli import` and the `import_sprite_sheet` MCP tool.
 - **Pixel Art Snapper**: File > Pixel Art Snapper… converts a PNG that only looks like pixel art into a new crisp sprite by area-downsampling it to an exact target grid, extracting a compact palette, and nearest-color remapping the result. Choose the target size and 2–64 color palette limit.
 - **Gradient Tool** (`Shift+G`): Drag a line to fill the selection, or the same-color area under the start point when nothing is selected, from the primary to the secondary color. **Dither** (default) mixes only the two colors in an ordered 4×4 Bayer pattern, **Steps** bands through the palette colors between them (or a few blended bands if they aren't both in the palette), **Smooth** blends RGBA. Linear or radial, live preview, `Shift` snaps to 45°, respects layer locks and alpha lock, one undo step. Symmetry doesn't apply to gradients.
@@ -78,6 +78,8 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Timeline Audio Track**: Load `.wav`, `.mp3`, `.ogg`, or `.flac` audio (`Frame > Load Audio...`) with a live pixel waveform drawn across your frames, synced `Space` playback, mute toggle, and `Frame > Fit Frames to Audio`.
 - **Live Mini-Preview**: Toggle `View > Mini Preview` for an actual-size `1x–4x` preview window with independent animation playback while painting zoomed in.
 - **GUI Outline, Auto-Shade & Remap to Palette**: One-click `Sprite > Outline...`, `Sprite > Auto-Shade...` (3×3 light compass), and `Sprite > Remap to Palette...` (with optional 4×4 Bayer dithering), plus the `remap_palette` MCP tool.
+- **Spray Tool** (`Shift+B`): Hold to scatter random dots of the primary color, with an adjustable radius and Light / Medium / Heavy density. It follows the selection, symmetry and alpha lock, and each drag is one undo step.
+- **Undo History**: View > Undo History lists your past edits by name. Click any of them to jump back or forward to it.
 - **Custom Tool Hotkeys**: Reassign any tool hotkey (`Edit > Tool Hotkeys...`) to any key or `Shift+key`, saved in your preferences.
 - **Lua Mods**: Add your own commands to the Mods menu with small Luau scripts that use the same tools as Claude. Each command is one undo step, and mods run sandboxed. See [Making Mods](#making-mods).
 
@@ -180,7 +182,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 64 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 79 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -194,6 +196,7 @@ Pivxel exposes 64 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `select_frame` | `index` *(integer, required)* | Select a zero-based animation frame. |
 | `set_fps` | `fps` *(integer, 1..24, required)* | Set animation playback speed. |
 | `undo` / `redo` | none | Navigate the document edit history. |
+| `list_history` / `jump_history` | `step` *(jump_history, required)* | List the undo steps with a label each, or jump straight to one (`0` = before the oldest step kept). |
 | `export_png` | `path` *(string, required)*, `frame_index`, `scale` *(optional)* | Export a frame as a lossless nearest-neighbor PNG. |
 | `export_sprite_sheet` | `path` *(string, required)*, `scale`, `columns`, `tag`, `json` *(optional)* | Export all frames, or one tag's, as a lossless sprite-sheet PNG. `json: true` also writes `<name>.json` (frame rects, durations, tags) in Aseprite's array format, which most engine importers read. |
 | `save_project` / `load_project` | `path` *(string, required)* | Save or restore an editable JSON project containing layers, frames, palette, and FPS. |
@@ -204,6 +207,7 @@ Pivxel exposes 64 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `draw_map` | `rows` *(array of strings)*, `legend` *({char: hex})*, `x`, `y` | Paint a block from text, one character per pixel; `.`/space leave pixels untouched. |
 | `set_text` | `text`, `layer`, `x`, `y`, `color`, `font` (`standard`/`compact`), `scale` *(0.1..8.0)* | Create or update editable bitmap text on the active frame. A missing named layer is created; otherwise omitted style and position fields keep their current values. |
 | `draw_line` / `draw_rect` / `draw_ellipse` | points or box + `hex`, `filled`, `closed` | Clean 1px lines, polylines, rectangles and symmetric ellipses. |
+| `spray` | `points` *([[x, y], ...], required)*, `hex` *(required)*, `radius` *(1..64, default 4)*, `density` *(1..3, default 2)*, `seed` | Scatter random dots around a point or along a path. The same seed gives the same pattern. |
 | `mirror` / `flip_layer` / `shift_layer` | `axis`, `reverse`, `center` / `axis` / `dx`, `dy`, `wrap` | Symmetry, flips and moving layer content. |
 | `outline` | `hex`, `outside`, `diagonal` | 1px outline around every shape on the active layer. |
 | `replace_color` | `from`, `to`, `all_frames`, `all_layers`, `tolerance` *(0..255)* | Color swap (recolors, palette swaps), exact or within a tolerance. |
@@ -220,7 +224,7 @@ Pivxel exposes 64 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `merge_down` / `flatten` | `layer` *(merge_down, optional)* | Merge the active layer into the one below, or all visible layers into one, in every frame. Opacity is baked in and hidden layers add nothing. Tilemap layers can't be merged down; flatten turns them into pixels. |
 | `crop` / `autocrop` | `x`, `y`, `w`, `h` *(crop, optional: default is the selection)* | Crop every frame and layer to a rectangle, or trim the transparent border shared by all frames and layers. The reference image moves along; with tilemap layers the crop starts on the tile grid. |
 | `reverse_frames` | `from`, `to` or `tag` *(optional: default all frames)* | Reverse a run of frames. Durations stay with their frames; tags inside the range are mirrored. |
-| `select` | `mode` *(rect, magic_wand, by_color, polygon, all, none)*, `op` *(replace, add, subtract)*, `x`, `y`, `w`, `h`, `contiguous`, `color`, `points` | Set the selection: a rectangle, a magic-wand pick (connected or all pixels of a color), a color, or a polygon (`points` as `[[x, y], ...]`; pixels whose centers are inside). Returns bounds and pixel count. |
+| `select` | `mode` *(rect, ellipse, magic_wand, by_color, polygon, all, none)*, `op` *(replace, add, subtract)*, `x`, `y`, `w`, `h`, `contiguous`, `color`, `points` | Set the selection: a rectangle, an ellipse, a magic-wand pick (connected or all pixels of a color), a color, or a polygon (`points` as `[[x, y], ...]`; pixels whose centers are inside). Returns bounds and pixel count. |
 | `import_sprite_sheet` | `path` *(required)*, `frame_width`, `frame_height` or `columns`, `rows`, `offset_x`, `offset_y`, `padding_x`, `padding_y`, `json` *(auto, none or a path)*, `skip_empty` *(default true)* | Replace the sprite with frames cut from a sheet PNG, as one undo step. Uses the frame rects, durations and tags of an Aseprite / TexturePacker JSON beside the PNG when there is one. |
 | `gradient_fill` | `x0`, `y0`, `x1`, `y1` *(required)*, `colors` *([from, to])*, `mode` *(dither, palette_steps, smooth)*, `shape` *(linear, radial)*, `x`, `y`, `w`, `h`, `region` *(contiguous, layer)*, `alpha_lock` | Gradient over a rect, the whole layer, or the same-color area under `(x0, y0)`. `dither` (default) adds no new colors. One undo step. |
 | `set_layer_blend` | `mode` *(required: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light, difference, exclusion, addition, subtract)*, `name` *(default: active layer)* | Set a layer's blend mode on all frames (one undo step). `get_canvas_state` lists each layer's `blend_mode`. |
@@ -250,8 +254,10 @@ Pivxel exposes 64 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | Middle / Right Mouse Drag | **Pan** canvas viewport |
 | Mouse Wheel | **Zoom** toward cursor |
 | `W` | **Magic Wand**: select the clicked color (connected pixels; toggle **All** in the toolbar to select every pixel of that color) |
+| `Shift+M` | **Ellipse Select**: drag a box to select the ellipse inside it (press `Shift` while dragging for a circle) |
+| `Shift+B` | **Spray**: hold to scatter dots; `[` / `]` change the radius |
 | `Q` | **Lasso**: drag a freehand loop to select the pixels inside it |
-| `Shift` / `Ctrl` + select | With Select, Magic Wand or Lasso: add to / subtract from the current selection |
+| `Shift` / `Ctrl` + select | With Select, Ellipse Select, Magic Wand or Lasso: add to / subtract from the current selection |
 
 ### Animation Timeline & Export
 

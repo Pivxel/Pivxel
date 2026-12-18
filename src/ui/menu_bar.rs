@@ -77,6 +77,8 @@ pub enum MenuAction {
     Outline,
     AutoShade,
     RemapPalette,
+    ColorAdjust,
+    InvertColors,
     ReverseFrames,
     ImportSpriteSheet,
     PixelArtSnapper,
@@ -87,6 +89,7 @@ pub enum MenuAction {
     ToggleTiledDim,
     ToggleStackPreview,
     ToggleMiniPreview,
+    ToggleHistoryPanel,
     /// Run the mod command with this index in `ModManager::commands`.
     ModCommand(usize),
     ReloadMods,
@@ -126,6 +129,7 @@ pub struct MenuContext {
     pub tiled_dim: bool,
     pub stack_preview: bool,
     pub mini_preview: bool,
+    pub history_panel: bool,
     pub has_audio: bool,
 }
 
@@ -259,6 +263,8 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 item("Outline...", "", Outline, e && c.can_transform),
                 item("Auto-Shade...", "", AutoShade, e && c.can_transform),
                 item("Remap to Palette...", "", RemapPalette, e),
+                item("Adjustments...", "", ColorAdjust, e),
+                item("Invert Colors", "", InvertColors, e),
                 item("Pixel Art Snapper...", "", PixelArtSnapper, e),
             ],
         ),
@@ -322,6 +328,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 check("Pixel Grid", "", ToggleGrid, e, c.grid),
                 check("Onion Skin", "", ToggleOnion, e, c.onion),
                 check("Mini Preview", "", ToggleMiniPreview, e, c.mini_preview),
+                check("Undo History", "", ToggleHistoryPanel, e, c.history_panel),
                 check("2.5D Stack Preview", "", ToggleStackPreview, e, c.stack_preview),
                 Entry::Sep,
                 check("Isometric Mode", "K", ToggleIso, e, c.iso),

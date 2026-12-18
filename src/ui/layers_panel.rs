@@ -15,15 +15,34 @@ pub fn show_layers_panel(
 ) {
     ui.panel(rect);
 
-    let (layers, active_layer) = {
+    let (layers, active_layer, frame_count, group_infos) = {
         let guard = shared_state.lock().expect("studio state lock");
         let frame = &guard.doc.frames[guard.doc.active_frame];
-        let info: Vec<(String, bool, bool, u8, bool, bool)> = frame
+        let info: Vec<(String, bool, bool, u8, bool, bool, Option<String>, Option<u32>, usize, bool)> = frame
             .layers
             .iter()
-            .map(|l| (l.name.clone(), l.visible, l.locked, l.opacity, l.tiles.is_some(), l.text.is_some()))
+            .map(|l| {
+                (
+                    l.name.clone(),
+                    l.visible,
+                    l.locked,
+                    l.opacity,
+                    l.tiles.is_some(),
+                    l.text.is_some(),
+                    l.group.clone(),
+                    l.link_group,
+                    guard.doc.layer_depth(l),
+                    guard.doc.is_layer_in_collapsed_group(l),
+                )
+            })
             .collect();
-        (info, guard.doc.active_layer)
+        let groups: Vec<(String, bool, bool)> = guard
+            .doc
+            .layer_groups
+            .iter()
+            .map(|g| (g.name.clone(), g.visible, g.collapsed))
+            .collect();
+        (info, guard.doc.active_layer, guard.doc.frames.len(), groups)
     };
     let active_blend = {
         let guard = shared_state.lock().expect("studio state lock");
@@ -76,14 +95,44 @@ pub fn show_layers_panel(
 
     let del_h = 0;
     let action_h = 17;
+    let extra_h = 17;
     let opacity_h = 18;
-    let well_h = (rect.bottom() - list_top - del_h - action_h - opacity_h - 10).max(24);
+    let well_h = (rect.bottom() - list_top - del_h - action_h - extra_h - opacity_h - 10).max(24);
     let well = Rect::new(rect.x + 5, list_top, rect.w - 10, well_h);
     ui.sunken(well);
 
     let inner = well.inset(3);
     let item_h = 16;
-    let content_h = (layers.len() as i32) * (item_h + 2);
+
+    // Build visible rows: group header rows above their top-most member, then layers.
+    enum LayerRow {
+        Group { name: String, visible: bool, collapsed: bool },
+        Layer(usize),
+    }
+    let mut rows: Vec<LayerRow> = Vec::with_capacity(layers.len() + group_infos.len());
+    let mut shown_groups = std::collections::HashSet::new();
+    for (idx, row) in layers.iter().enumerate().rev() {
+        let group_name = &row.6;
+        let in_collapsed = row.9;
+        if let Some(gn) = group_name {
+            if shown_groups.insert(gn.clone()) {
+                if let Some((_, gv, gc)) = group_infos.iter().find(|(n, _, _)| n == gn) {
+                    rows.push(LayerRow::Group { name: gn.clone(), visible: *gv, collapsed: *gc });
+                }
+            }
+        }
+        if !in_collapsed {
+            rows.push(LayerRow::Layer(idx));
+        }
+    }
+    // Show any empty groups at the bottom so they remain accessible.
+    for (gn, gv, gc) in &group_infos {
+        if shown_groups.insert(gn.clone()) {
+            rows.push(LayerRow::Group { name: gn.clone(), visible: *gv, collapsed: *gc });
+        }
+    }
+
+    let content_h = (rows.len() as i32) * (item_h + 2);
     let max_scroll = (content_h - inner.h).max(0);
     if ui.hovered(well) && ui.input.scroll_y.abs() > 0.0 {
         *scroll_y = (*scroll_y - (ui.input.scroll_y * 12.0) as i32).clamp(0, max_scroll);
@@ -96,58 +145,91 @@ pub fn show_layers_panel(
     let mut select_name: Option<String> = None;
     let mut toggle_name: Option<String> = None;
     let mut lock_name: Option<String> = None;
+    let mut toggle_group_vis: Option<String> = None;
+    let mut toggle_group_col: Option<String> = None;
 
-    // Render top-most layer at the top of the stack.
-    for (row_idx, (idx, (name, visible, locked, _, is_tiles, is_text))) in layers.iter().enumerate().rev().enumerate() {
-        let is_active = idx == active_layer;
+    for (row_idx, row) in rows.iter().enumerate() {
         let iy = inner.y + (row_idx as i32) * (item_h + 2) - *scroll_y;
         if iy + item_h < inner.y || iy > inner.bottom() {
             continue;
         }
+        match row {
+            LayerRow::Group { name, visible, collapsed } => {
+                let eye_rect = Rect::new(inner.x, iy, 16, item_h);
+                if ui.button(
+                    eye_rect,
+                    "",
+                    Some(if *visible { IconKind::EyeOpen } else { IconKind::EyeClosed }),
+                    *visible,
+                    true,
+                    Some("Toggle group visibility"),
+                ) {
+                    toggle_group_vis = Some(name.clone());
+                }
+                let col_rect = Rect::new(eye_rect.right() + 2, iy, 16, item_h);
+                if ui.button(
+                    col_rect,
+                    if *collapsed { ">" } else { "v" },
+                    None,
+                    false,
+                    true,
+                    Some(if *collapsed { "Expand group" } else { "Collapse group" }),
+                ) {
+                    toggle_group_col = Some(name.clone());
+                }
+                let label_rect = Rect::new(col_rect.right() + 2, iy, inner.w - 36, item_h);
+                if ui.button(label_rect, &format!("[{}]", name), None, false, true, Some("Layer group folder")) {
+                    toggle_group_col = Some(name.clone());
+                }
+            }
+            LayerRow::Layer(idx) => {
+                let idx = *idx;
+                let (name, visible, locked, _, is_tiles, is_text, _, link_group, depth, _) = &layers[idx];
+                let is_active = idx == active_layer;
+                let indent = (*depth as i32 * 8).min(24);
 
-        let eye_rect = Rect::new(inner.x, iy, 16, item_h);
-        let eye_icon = if *visible {
-            IconKind::EyeOpen
-        } else {
-            IconKind::EyeClosed
-        };
-        if ui.button(
-            eye_rect,
-            "",
-            Some(eye_icon),
-            *visible,
-            true,
-            Some("Toggle visibility"),
-        ) {
-            toggle_name = Some(name.clone());
-        }
+                let eye_rect = Rect::new(inner.x, iy, 16, item_h);
+                let eye_icon = if *visible { IconKind::EyeOpen } else { IconKind::EyeClosed };
+                if ui.button(eye_rect, "", Some(eye_icon), *visible, true, Some("Toggle visibility")) {
+                    toggle_name = Some(name.clone());
+                }
 
-        let lock_rect = Rect::new(eye_rect.right() + 2, iy, 16, item_h);
-        if ui.button(
-            lock_rect,
-            "",
-            Some(if *locked { IconKind::Lock } else { IconKind::Unlock }),
-            *locked,
-            true,
-            Some(if *locked { "Unlock layer" } else { "Lock layer (blocks drawing)" }),
-        ) {
-            lock_name = Some(name.clone());
-        }
+                let lock_rect = Rect::new(eye_rect.right() + 2, iy, 16, item_h);
+                if ui.button(
+                    lock_rect,
+                    "",
+                    Some(if *locked { IconKind::Lock } else { IconKind::Unlock }),
+                    *locked,
+                    true,
+                    Some(if *locked { "Unlock layer" } else { "Lock layer (blocks drawing)" }),
+                ) {
+                    lock_name = Some(name.clone());
+                }
 
-        let name_rect = Rect::new(lock_rect.right() + 2, iy, inner.w - 36, item_h);
-        if ui.button(name_rect, name, None, is_active, true, None) {
-            select_name = Some(name.clone());
-        }
-        if *is_tiles {
-            // Little 2x2 grid badge marks tilemap layers.
-            let (bx, by) = (name_rect.right() - 9, iy + (item_h - 7) / 2);
-            let col = if is_active { th.text_dark } else { th.text_dim };
-            ui.buf.stroke_rect(Rect::new(bx, by, 7, 7), col);
-            ui.buf.fill_rect(Rect::new(bx + 3, by, 1, 7), col);
-            ui.buf.fill_rect(Rect::new(bx, by + 3, 7, 1), col);
-        } else if *is_text {
-            let col = if is_active { th.text_dark } else { th.text_dim };
-            ui.buf.draw_text(name_rect.right() - 8, iy + (item_h - 7) / 2, "T", col);
+                let name_x = lock_rect.right() + 2 + indent;
+                let name_w = (inner.right() - name_x).max(20);
+                let name_rect = Rect::new(name_x, iy, name_w, item_h);
+                if ui.button(name_rect, name, None, is_active, true, None) {
+                    select_name = Some(name.clone());
+                }
+                let mut badge_x = name_rect.right() - 9;
+                if *is_tiles {
+                    let by = iy + (item_h - 7) / 2;
+                    let col = if is_active { th.text_dark } else { th.text_dim };
+                    ui.buf.stroke_rect(Rect::new(badge_x, by, 7, 7), col);
+                    ui.buf.fill_rect(Rect::new(badge_x + 3, by, 1, 7), col);
+                    ui.buf.fill_rect(Rect::new(badge_x, by + 3, 7, 1), col);
+                    badge_x -= 9;
+                } else if *is_text {
+                    let col = if is_active { th.text_dark } else { th.text_dim };
+                    ui.buf.draw_text(badge_x + 1, iy + (item_h - 7) / 2, "T", col);
+                    badge_x -= 8;
+                }
+                if link_group.is_some() {
+                    let col = if is_active { th.text_dark } else { th.accent };
+                    ui.buf.draw_text(badge_x + 1, iy + (item_h - 7) / 2, "L", col);
+                }
+            }
         }
     }
 
@@ -156,7 +238,7 @@ pub fn show_layers_panel(
     // Opacity of the active layer
     let op_y = well.bottom() + 4;
     ui.buf.draw_text(rect.x + 6, op_y + 4, "Op", th.text);
-    if let Some((_, _, _, opacity, _, _)) = layers.get(active_layer) {
+    if let Some((_, _, _, opacity, _, _, _, _, _, _)) = layers.get(active_layer) {
         let mut pct = (*opacity as u32 * 100 + 127) / 255;
         let blend_w = 24;
         let slider_rect = Rect::new(rect.x + 20, op_y, rect.w - 52 - blend_w, 15);
@@ -247,7 +329,7 @@ pub fn show_layers_panel(
     let can_delete = layers.len() > 1 && active_name.is_some();
     ax += step;
     let del_rect = Rect::new(ax, ay, (rect.right() - 5 - ax).max(12), 15);
-    let _ = (action_h, del_h);
+    let _ = (action_h, extra_h, del_h);
     if ui.button(
         del_rect,
         "",
@@ -263,6 +345,84 @@ pub fn show_layers_panel(
                 Ok(_) => *layer_error = None,
                 Err(e) => *layer_error = Some(e),
             }
+        }
+    }
+
+    // Second row: Group / Ungroup and Link / Unlink cels.
+    let ey = ay + 17;
+    let half_w = ((rect.w - 10 - 2) / 2).max(24);
+    let active_group = layers.get(active_layer).and_then(|r| r.6.clone());
+    let active_linked = layers.get(active_layer).is_some_and(|r| r.7.is_some());
+    let grp_label = if active_group.is_some() { "Ungroup" } else { "Group" };
+    let grp_tip = if let Some(ref gn) = active_group {
+        format!("Remove active layer from group '{}'", gn)
+    } else {
+        "Put active layer into a new group folder".to_string()
+    };
+    if ui.button(Rect::new(rect.x + 5, ey, half_w, 15), grp_label, None, active_group.is_some(), true, Some(&grp_tip)) {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if active_group.is_some() {
+            if let Err(e) = guard.apply_set_layer_group(active_layer, None) {
+                *layer_error = Some(e);
+            } else {
+                *layer_error = None;
+            }
+        } else {
+            let name = (1..)
+                .map(|n| format!("Group {}", n))
+                .find(|n| guard.doc.layer_group(n).is_none())
+                .unwrap_or_else(|| "Group 1".to_string());
+            let _ = guard.apply_create_group(&name, None);
+            if let Err(e) = guard.apply_set_layer_group(active_layer, Some(name)) {
+                *layer_error = Some(e);
+            } else {
+                *layer_error = None;
+            }
+        }
+    }
+    let link_label = if active_linked { "Unlink" } else { "Link All" };
+    let link_tip = if active_linked {
+        "Unlink this frame's cel so edits stay local"
+    } else {
+        "Link this layer across all frames (edits sync everywhere)"
+    };
+    let link_enabled = active_linked || frame_count >= 2;
+    if ui.button(
+        Rect::new(rect.x + 5 + half_w + 2, ey, (rect.right() - 5 - (rect.x + 5 + half_w + 2)).max(24), 15),
+        link_label,
+        None,
+        active_linked,
+        link_enabled,
+        Some(link_tip),
+    ) {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        let af = guard.doc.active_frame;
+        if active_linked {
+            if let Err(e) = guard.apply_unlink_cel(af, active_layer) {
+                *layer_error = Some(e);
+            } else {
+                *layer_error = None;
+            }
+        } else if let Err(e) = guard.apply_link_cels(active_layer, 0, frame_count - 1) {
+            *layer_error = Some(e);
+        } else {
+            *layer_error = None;
+        }
+    }
+
+    if let Some(gname) = toggle_group_vis {
+        tool_ctrl.abort_stroke();
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_toggle_group_visibility(&gname) {
+            *layer_error = Some(e);
+        }
+    }
+    if let Some(gname) = toggle_group_col {
+        let mut guard = shared_state.lock().expect("studio state lock");
+        if let Err(e) = guard.apply_toggle_group_collapsed(&gname) {
+            *layer_error = Some(e);
         }
     }
 

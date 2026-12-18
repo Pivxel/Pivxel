@@ -323,7 +323,10 @@ mod tests {
         }
         let (res, _) = dispatch("set_layer_blend", &args(json!({ "name": "Nope", "mode": "screen" })), &state).unwrap().unwrap();
         assert!(res.is_error);
-        let (res, _) = dispatch("set_layer_blend", &args(json!({ "mode": "hue" })), &state).unwrap().unwrap();
+        let (_, changed) = dispatch("set_layer_blend", &args(json!({ "mode": "hue" })), &state).unwrap().unwrap();
+        assert!(changed);
+        assert_eq!(state.lock().unwrap().doc.frames[0].layers[1].blend, BlendMode::Hue);
+        let (res, _) = dispatch("set_layer_blend", &args(json!({ "mode": "bogus" })), &state).unwrap().unwrap();
         assert!(res.is_error);
 
         dispatch("set_tiled_mode", &args(json!({ "mode": "x", "dim_copies": false })), &state).unwrap().unwrap();

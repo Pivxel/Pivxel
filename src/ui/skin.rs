@@ -316,6 +316,8 @@ pub enum IconKind {
     Gradient,
     RadialGradient,
     Text,
+    EllipseSelect,
+    Spray,
 }
 
 pub struct Sprite9 {
@@ -924,6 +926,28 @@ pub fn icon_bitmap(kind: IconKind) -> &'static [&'static str; 9] {
             "....#....",
             "....#....",
             "....#....",
+            ".........",
+        ],
+        IconKind::EllipseSelect => &[
+            ".........",
+            "..##.##..",
+            ".#.....#.",
+            "#.......#",
+            ".........",
+            "#.......#",
+            ".#.....#.",
+            "..##.##..",
+            ".........",
+        ],
+        IconKind::Spray => &[
+            "o.o......",
+            ".o..##...",
+            "o.o.##...",
+            "...####..",
+            "...#..#..",
+            "...#..#..",
+            "...#..#..",
+            "...####..",
             ".........",
         ],
     }

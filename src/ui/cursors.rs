@@ -36,8 +36,8 @@ impl CursorKind {
             ToolKind::Select => CursorKind::Arrow,
             ToolKind::Move => CursorKind::Hand,
             ToolKind::Shade => CursorKind::Pencil,
-            ToolKind::MagicWand | ToolKind::Lasso => CursorKind::Arrow,
-            ToolKind::Gradient => CursorKind::Pencil,
+            ToolKind::EllipseSelect | ToolKind::MagicWand | ToolKind::Lasso => CursorKind::Arrow,
+            ToolKind::Gradient | ToolKind::Spray => CursorKind::Pencil,
             ToolKind::Text => CursorKind::Arrow,
         }
     }

@@ -113,6 +113,17 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required": ["x", "y", "w", "h", "hex"] }
         }),
         json!({
+            "name": "spray",
+            "description": "Airbrush: scatter random 1px dots within 'radius' of a path of points (one point = a single burst). Good for texture, dust, foliage and noise. The same seed gives the same pattern. One undo step.",
+            "inputSchema": { "type": "object", "properties": {
+                "points": { "type": "array", "minItems": 1, "items": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }, "description": "[[x, y], ...]" },
+                "hex": hex,
+                "radius": { "type": "integer", "minimum": 1, "maximum": 64, "default": 4 },
+                "density": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2, "description": "1 light, 2 medium, 3 heavy" },
+                "seed": { "type": "integer", "minimum": 0, "description": "Default: different on every call" }
+            }, "required": ["points", "hex"] }
+        }),
+        json!({
             "name": "mirror",
             "description": "Make the active layer symmetric. axis 'x' copies the left half onto the right (reverse=true: right onto left); axis 'y' copies top onto bottom. 'center' = first column/row of the second half; default is the canvas middle (odd sizes keep the middle column).",
             "inputSchema": { "type": "object", "properties": {
@@ -248,6 +259,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "draw_line" => draw_line(args, state),
         "draw_rect" => draw_rect(args, state),
         "draw_ellipse" => draw_ellipse(args, state),
+        "spray" => spray(args, state),
         "mirror" => mirror(args, state),
         "flip_layer" => flip_layer(args, state),
         "shift_layer" => shift_layer(args, state),
@@ -619,11 +631,8 @@ fn draw_map(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult 
     }
 }
 
-fn draw_line(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
-    let c = match color(args, "hex")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
-    let closed = opt_bool(args, "closed", false)?;
-    let pts: Vec<(i32, i32)> = args
-        .get("points")
+fn points_arg(args: &Map<String, Value>) -> Result<Vec<(i32, i32)>, (i64, String)> {
+    args.get("points")
         .and_then(|v| v.as_array())
         .ok_or_else(|| (INVALID_PARAMS, "Parameter 'points' must be an array".to_string()))?
         .iter()
@@ -632,8 +641,34 @@ fn draw_line(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult
             Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32))
         })
         .collect::<Option<_>>()
-        .ok_or_else(|| (INVALID_PARAMS, "Each point must be [x, y] integers".to_string()))?;
+        .ok_or_else(|| (INVALID_PARAMS, "Each point must be [x, y] integers".to_string()))
+}
+
+fn draw_line(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let c = match color(args, "hex")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
+    let closed = opt_bool(args, "closed", false)?;
+    let pts = points_arg(args)?;
     edit(state, "draw_line", json!({}), |doc| Ok(draw::polyline(doc, &pts, closed, c)))
+}
+
+fn spray(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let c = match color(args, "hex")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
+    let pts = points_arg(args)?;
+    let radius = opt_i32(args, "radius", 4)?;
+    let density = opt_i32(args, "density", 2)?;
+    if pts.is_empty() || pts.iter().any(|&(x, y)| !(-1024..=1024).contains(&x) || !(-1024..=1024).contains(&y)) {
+        return Ok((tool_err("spray needs at least one point, with coordinates in -1024..=1024".into()), false));
+    }
+    if !(1..=64).contains(&radius) || !(1..=3).contains(&density) {
+        return Ok((tool_err("radius must be 1..=64 and density 1..=3".into()), false));
+    }
+    let seed = match args.get("seed") {
+        None | Some(Value::Null) => lock(state)?.revision,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| (INVALID_PARAMS, "Parameter 'seed' must be a non-negative integer".to_string()))?,
+    };
+    edit(state, "spray", json!({ "seed": seed }), |doc| Ok(draw::spray(doc, &pts, radius, density as u32, seed, c)))
 }
 
 fn draw_rect(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {

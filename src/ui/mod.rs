@@ -23,6 +23,7 @@ pub mod sheet_import_modal;
 pub mod pixel_snap_modal;
 pub mod stack_preview;
 pub mod mini_preview;
+pub mod history_panel;
 pub mod effects_modal;
 pub mod hotkeys_modal;
 
@@ -246,5 +247,7 @@ pub fn tool_label(tool: ToolKind) -> &'static str {
         ToolKind::Lasso => "Lasso",
         ToolKind::Gradient => "Gradient",
         ToolKind::Text => "Text",
+        ToolKind::EllipseSelect => "Ellipse Select",
+        ToolKind::Spray => "Spray",
     }
 }

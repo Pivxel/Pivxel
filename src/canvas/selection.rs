@@ -195,6 +195,28 @@ impl Selection {
     }
 }
 
+/// Ellipse inscribed in the box [x, x+w) x [y, y+h), clipped to the canvas.
+/// Matches the filled shape the ellipse tool draws in the same box.
+pub fn ellipse(x: i32, y: i32, w: i32, h: i32, doc_w: u32, doc_h: u32) -> Option<Selection> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x as i64 + w as i64).min(doc_w as i64) as i32;
+    let y1 = (y as i64 + h as i64).min(doc_h as i64) as i32;
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let mut mask = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            mask.push(super::draw::in_ellipse(px, py, x, y, w, h));
+        }
+    }
+    Selection::from_mask(x0, y0, (x1 - x0) as u32, (y1 - y0) as u32, mask)
+}
+
 /// Two colors count as the same for selecting when equal, or both fully transparent.
 fn same_color(a: RgbaColor, b: RgbaColor) -> bool {
     a == b || (a.a == 0 && b.a == 0)

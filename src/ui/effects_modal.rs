@@ -1,8 +1,8 @@
-//! GUI dialogs for Sprite > Outline... and Sprite > Auto-Shade..., reusing the
-//! same algorithms as the MCP `outline` and `shade` tools.
+//! GUI dialogs for Sprite > Outline..., Auto-Shade..., Remap to Palette...,
+//! and Adjustments..., reusing the same algorithms as the MCP tools.
 
 use crate::canvas::draw::{outline, remap_to_palette, shade, ShadeOptions};
-use crate::canvas::{parse_hex_color, RgbaColor, SharedStudioState};
+use crate::canvas::{parse_hex_color, ColorAdjust, RgbaColor, SharedStudioState};
 
 use super::font::{measure_text, GLYPH_H};
 use super::pixui::{PixUi, Rect, SimpleKey};
@@ -506,6 +506,171 @@ pub fn show_remap_palette_modal(
                 }
                 st.open = false;
                 return Some(Ok(format!("Remapped {} px to palette", changed)));
+            }
+            Err(e) => {
+                st.error = Some(e);
+                return None;
+            }
+        }
+    }
+
+    if ui.button(Rect::new(left + apply_w + 6, btn_y, cancel_w, 16), "Cancel", None, false, true, None) {
+        st.open = false;
+    }
+
+    None
+}
+
+// ---------------- Color Adjustments modal ----------------
+
+#[derive(Clone, Debug)]
+pub struct ColorAdjustModalState {
+    pub open: bool,
+    pub hue: i32,
+    pub saturation: i32,
+    pub lightness: i32,
+    pub brightness: i32,
+    pub contrast: i32,
+    pub invert: bool,
+    pub all_layers: bool,
+    pub all_frames: bool,
+    pub error: Option<String>,
+}
+
+impl Default for ColorAdjustModalState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            hue: 0,
+            saturation: 0,
+            lightness: 0,
+            brightness: 0,
+            contrast: 0,
+            invert: false,
+            all_layers: false,
+            all_frames: false,
+            error: None,
+        }
+    }
+}
+
+impl ColorAdjustModalState {
+    pub fn open_fresh(&mut self) {
+        *self = Self { open: true, ..Self::default() };
+    }
+
+    pub fn to_adjust(&self) -> ColorAdjust {
+        ColorAdjust {
+            hue: self.hue as f64,
+            saturation: self.saturation as f64,
+            lightness: self.lightness as f64,
+            brightness: self.brightness as f64,
+            contrast: self.contrast as f64,
+            invert: self.invert,
+        }
+    }
+}
+
+/// Returns `Some(Ok(msg) | Err(msg))` when the user applies color adjustments.
+pub fn show_color_adjust_modal(
+    ui: &mut PixUi<'_>,
+    shared_state: &SharedStudioState,
+    st: &mut ColorAdjustModalState,
+) -> Option<Result<String, String>> {
+    if !st.open {
+        return None;
+    }
+
+    ui.modal_blocking = false;
+    ui.draw_dim_overlay();
+
+    let mw = 256;
+    let mh = 216;
+    let mx = (ui.buf.width as i32 - mw) / 2;
+    let my = (ui.buf.height as i32 - mh) / 2;
+    let win = Rect::new(mx, my, mw, mh);
+
+    ui.panel(win);
+    let title_r = Rect::new(win.x + 2, win.y + 2, win.w - 4, 16);
+    ui.titlebar(title_r, "COLOR ADJUSTMENTS");
+    if ui.button(
+        Rect::new(title_r.right() - 15, title_r.y + 1, 14, 14),
+        "",
+        Some(IconKind::Close),
+        false,
+        true,
+        Some("Close"),
+    ) {
+        st.open = false;
+        return None;
+    }
+
+    let th = ui.theme();
+    let left = win.x + 8;
+    let slider_x = left + 44;
+    let slider_w = 152;
+    let val_x = slider_x + slider_w + 6;
+    let mut y = title_r.bottom() + 8;
+
+    let mut draw_signed_slider = |ui: &mut PixUi<'_>, id: &'static str, label: &str, val: &mut i32, min: i32, max: i32, suffix: &str| {
+        ui.buf.draw_text(left, y + (14 - GLYPH_H) / 2, label, th.text);
+        let mut raw = (*val - min) as u32;
+        let span = (max - min) as u32;
+        if ui.slider_u32(id, Rect::new(slider_x, y, slider_w, 14), &mut raw, 0, span) {
+            *val = (raw as i32 + min).clamp(min, max);
+        }
+        let txt = format!("{:+}{}", *val, suffix);
+        ui.buf.draw_text(val_x, y + (14 - GLYPH_H) / 2, &txt, if *val == 0 { th.text_dim } else { th.text });
+        y += 18;
+    };
+
+    draw_signed_slider(ui, "adj_hue", "Hue:", &mut st.hue, -180, 180, "d");
+    draw_signed_slider(ui, "adj_sat", "Sat:", &mut st.saturation, -100, 100, "%");
+    draw_signed_slider(ui, "adj_lit", "Light:", &mut st.lightness, -100, 100, "%");
+    draw_signed_slider(ui, "adj_bri", "Bright:", &mut st.brightness, -100, 100, "%");
+    draw_signed_slider(ui, "adj_con", "Contr:", &mut st.contrast, -100, 100, "%");
+    y += 2;
+
+    if ui.checkbox(Rect::new(left, y, 108, 15), &mut st.invert, "Invert RGB") {}
+    if ui.button(Rect::new(win.right() - 56, y, 48, 15), "Reset", None, false, true, Some("Zero all adjustments")) {
+        let (all_layers, all_frames) = (st.all_layers, st.all_frames);
+        *st = ColorAdjustModalState { open: true, all_layers, all_frames, ..Default::default() };
+    }
+    y += 20;
+
+    ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Layers:", th.text);
+    if ui.button(Rect::new(left + 48, y, 68, 15), "This Layer", None, !st.all_layers, true, None) {
+        st.all_layers = false;
+    }
+    if ui.button(Rect::new(left + 120, y, 68, 15), "All Layers", None, st.all_layers, true, None) {
+        st.all_layers = true;
+    }
+    y += 19;
+
+    ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Frames:", th.text);
+    if ui.button(Rect::new(left + 48, y, 68, 15), "This Frame", None, !st.all_frames, true, None) {
+        st.all_frames = false;
+    }
+    if ui.button(Rect::new(left + 120, y, 68, 15), "All Frames", None, st.all_frames, true, None) {
+        st.all_frames = true;
+    }
+
+    if let Some(err) = &st.error {
+        ui.buf.draw_text(left, win.bottom() - 36, err, th.status_err);
+    }
+
+    let enter = ui.input.key_pressed(SimpleKey::Enter) && ui.focused_input.is_none();
+    let btn_y = win.bottom() - 22;
+    let apply_w = measure_text("Apply") + 18;
+    let cancel_w = measure_text("Cancel") + 16;
+
+    if ui.button(Rect::new(left, btn_y, apply_w, 16), "Apply", None, true, true, Some("Apply adjustments (Enter)")) || enter {
+        let adj = st.to_adjust();
+        let mut g = shared_state.lock().expect("studio state lock");
+        match g.apply_color_adjust(&adj, st.all_layers, st.all_frames) {
+            Ok(changed) => {
+                st.open = false;
+                return Some(Ok(format!("Adjusted {} px", changed)));
             }
             Err(e) => {
                 st.error = Some(e);
