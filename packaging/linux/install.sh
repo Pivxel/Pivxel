@@ -1,11 +1,17 @@
 #!/bin/sh
-# Install Pivxel for the current user (no sudo). Build it first:
+# Install Pivxel for the current user (no sudo).
+# From the release zip, just run it. From source, build first:
 #   cargo build --release --workspace
-# Remove it again with: packaging/linux/install.sh --uninstall
+# Remove it again by running this script with --uninstall
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-bin_src="$here/../../target/release"
+# The release zip has the programs next to this script.
+if [ -f "$here/pivxel" ]; then
+    bin_src="$here"
+else
+    bin_src="$here/../../target/release"
+fi
 bin="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 

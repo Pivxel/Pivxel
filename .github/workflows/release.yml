@@ -1,0 +1,95 @@
+# Builds the Linux and Windows zips.
+#   Try a build:  Actions tab > Release > Run workflow (makes zips, no release)
+#   Release:      git tag v1.0.0 && git push origin v1.0.0 (makes a draft release)
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu available, so the app also runs on older distros.
+          - os: ubuntu-22.04
+            platform: linux-x64
+          - os: windows-2022
+            platform: windows-x64
+            # Build the C++ runtime in, so a plain zip works with no installer.
+            rustflags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Work out the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "NAME=pivxel-v$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
+
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Build
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --workspace --locked
+
+      - name: Make the zip
+        run: |
+          mkdir -p "dist/$NAME"
+          cp -r LICENSE README.md ExampleAssets "dist/$NAME/"
+          cp -r examples/mods "dist/$NAME/example-mods"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/pivxel.exe target/release/pivxel-cli.exe "dist/$NAME/"
+            cd dist && 7z a -tzip "$NAME.zip" "$NAME"
+          else
+            cp target/release/pivxel target/release/pivxel-cli "dist/$NAME/"
+            cp -r packaging/linux/. "dist/$NAME/"
+            cd dist && zip -qr "$NAME.zip" "$NAME"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip --draft --verify-tag \
+            --title "Pivxel $GITHUB_REF_NAME" --generate-notes
