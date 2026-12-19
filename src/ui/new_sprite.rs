@@ -16,11 +16,36 @@ pub enum NewSpriteOutcome {
     Resized,
 }
 
+/// A desktop background: draw at `w`x`h`, export at `scale` to fill the screen.
+pub struct Wallpaper {
+    pub label: &'static str,
+    pub w: u32,
+    pub h: u32,
+    pub scale: u32,
+    tip: &'static str,
+}
+
+pub const WALLPAPERS: [Wallpaper; 4] = [
+    Wallpaper { label: "1080p", w: 480, h: 270, scale: 4, tip: "480x270, exported at 4x\nFills a 1920x1080 screen" },
+    Wallpaper { label: "1200p", w: 480, h: 300, scale: 4, tip: "480x300, exported at 4x\nFills a 1920x1200 screen" },
+    Wallpaper { label: "1440p", w: 320, h: 180, scale: 8, tip: "320x180, exported at 8x\nFills a 2560x1440 screen" },
+    Wallpaper { label: "4K", w: 480, h: 270, scale: 8, tip: "480x270, exported at 8x\nFills a 3840x2160 screen" },
+];
+
 impl NewCanvasModalState {
+    /// The chosen wallpaper preset, unless the size was changed afterwards.
+    pub fn active_wallpaper(&self) -> Option<&'static Wallpaper> {
+        let size = |s: &str| s.trim().parse::<u32>().ok();
+        self.wallpaper
+            .and_then(|i| WALLPAPERS.get(i))
+            .filter(|p| size(&self.width_input) == Some(p.w) && size(&self.height_input) == Some(p.h))
+    }
+
     /// Open as "New Sprite" (fresh document).
     pub fn open_new(&mut self) {
         self.preserve_existing = false;
         self.advanced = false;
+        self.wallpaper = None;
         self.error = None;
         self.open = true;
     }
@@ -32,6 +57,7 @@ impl NewCanvasModalState {
         self.color_mode = mode;
         self.preserve_existing = true;
         self.advanced = true;
+        self.wallpaper = None;
         self.error = None;
         self.open = true;
     }
@@ -84,6 +110,7 @@ pub struct NewSpriteLayout {
     pub width: Rect,
     pub height: Rect,
     pub presets: [Rect; 4],
+    pub wallpapers: [Rect; 4],
     pub mode_tiles: [Rect; 3],
     pub bg_tiles: [Rect; 4],
     pub hex: Option<Rect>,
@@ -102,7 +129,7 @@ const TILE_H: i32 = 32;
 pub fn new_sprite_layout(fb_w: i32, fb_h: i32, modal: &NewCanvasModalState) -> NewSpriteLayout {
     let show_custom = modal.background == BackgroundChoice::Custom;
     let mw = 236;
-    let mut mh = 222;
+    let mut mh = 240;
     if modal.advanced {
         mh += 18;
     }
@@ -124,7 +151,12 @@ pub fn new_sprite_layout(fb_w: i32, fb_h: i32, modal: &NewCanvasModalState) -> N
         let i = i as i32;
         *p = Rect::new(left + 140 + (i % 2) * 42, y + (i / 2) * 18, 38, 15);
     }
-    y += 36 + 4;
+    y += 36;
+    let mut wallpapers = [Rect::new(0, 0, 0, 0); 4];
+    for (i, p) in wallpapers.iter_mut().enumerate() {
+        *p = Rect::new(left + 67 + i as i32 * 39, y, 36, 15);
+    }
+    y += 18 + 4;
 
     let mode_y = y;
     y += GLYPH_H + 5;
@@ -167,6 +199,7 @@ pub fn new_sprite_layout(fb_w: i32, fb_h: i32, modal: &NewCanvasModalState) -> N
         width,
         height,
         presets,
+        wallpapers,
         mode_tiles,
         bg_tiles,
         hex,
@@ -223,6 +256,15 @@ pub fn show_new_sprite_modal(
         if ui.button(r, &s.to_string(), None, false, true, Some("Square preset")) {
             modal.width_input = s.to_string();
             modal.height_input = s.to_string();
+        }
+    }
+    ui.buf.draw_text(left + 4, l.wallpapers[0].y + (15 - GLYPH_H) / 2, "Wallpaper:", th.text);
+    let active = modal.active_wallpaper().map(|p| p.label);
+    for (i, (p, r)) in WALLPAPERS.iter().zip(l.wallpapers).enumerate() {
+        if ui.button(r, p.label, None, active == Some(p.label), true, Some(p.tip)) {
+            modal.width_input = p.w.to_string();
+            modal.height_input = p.h.to_string();
+            modal.wallpaper = Some(i);
         }
     }
 
@@ -375,5 +417,28 @@ pub fn show_new_sprite_modal(
             modal.error = Some(e);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallpapers_fill_their_screens_exactly() {
+        let screens = [(1920, 1080), (1920, 1200), (2560, 1440), (3840, 2160)];
+        for (p, screen) in WALLPAPERS.iter().zip(screens) {
+            assert_eq!((p.w * p.scale, p.h * p.scale), screen, "{}", p.label);
+            assert!(p.w <= MAX_CANVAS_SIZE && p.h <= MAX_CANVAS_SIZE, "{}", p.label);
+            assert!([1, 2, 4, 8].contains(&p.scale), "{}", p.label);
+        }
+    }
+
+    #[test]
+    fn editing_the_size_drops_the_wallpaper_preset() {
+        let mut m = NewCanvasModalState { wallpaper: Some(3), width_input: "480".into(), height_input: "270".into(), ..Default::default() };
+        assert_eq!(m.active_wallpaper().map(|p| p.scale), Some(8));
+        m.width_input = "64".into();
+        assert!(m.active_wallpaper().is_none());
     }
 }

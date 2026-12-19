@@ -61,13 +61,6 @@ struct PvxMeta {
     frames: Vec<PvxFrameMeta>,
 }
 
-pub fn is_binary_project_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case(BINARY_EXT))
-        .unwrap_or(false)
-}
-
 /// Encode a `CanvasDocument` into Pivxel's compact binary `.pvx` format:
 /// `PVXL` magic + version + flags + zlib-compressed (metadata JSON + raw packed RGBA layers).
 pub fn encode_binary_project(doc: &CanvasDocument) -> Result<Vec<u8>, String> {
@@ -140,8 +133,12 @@ pub fn decode_binary_project(bytes: &[u8]) -> Result<CanvasDocument, String> {
         return Err("Not a valid Pivxel binary (.pvx) file".to_string());
     }
     let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-    if version != PVX_VERSION {
-        return Err(format!("Unsupported .pvx version {} (expected {})", version, PVX_VERSION));
+    // Older versions must keep opening: when PVX_VERSION goes up, handle them here.
+    if version == 0 {
+        return Err("Corrupt .pvx file: bad version".to_string());
+    }
+    if version > PVX_VERSION {
+        return Err("This .pvx was made by a newer Pivxel. Update Pivxel to open it".to_string());
     }
     let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
     let payload: std::borrow::Cow<'_, [u8]> = if (flags & PVX_FLAG_ZLIB) != 0 {
@@ -271,12 +268,12 @@ pub fn load_project(path: &Path) -> Result<CanvasDocument, String> {
     Ok(doc)
 }
 
+/// Projects are saved as `.pvx` only. `.pivxel`/`.json` projects still open.
 pub fn save_project(doc: &CanvasDocument, path: &Path) -> Result<(), String> {
-    let bytes = if is_binary_project_path(path) {
-        encode_binary_project(doc)?
-    } else {
-        serde_json::to_vec_pretty(doc).map_err(|e| format!("Project serialization failed: {}", e))?
-    };
+    if !is_project_path(path) {
+        return Err(format!("Pivxel saves projects as .{}, not {}", BINARY_EXT, path.display()));
+    }
+    let bytes = encode_binary_project(doc)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {}", e))?;
@@ -321,17 +318,12 @@ pub fn open_any_with_notes(path: &Path) -> Result<(CanvasDocument, Vec<String>),
     }
 }
 
-/// True when saving to this path writes a project (otherwise it's an image the
-/// user opened, and Save must ask for a project path instead of overwriting the PNG).
+/// True when saving to this path writes a project. Anything else (an image, or
+/// a `.pivxel`/`.json` project) makes Save ask for a new `.pvx` path.
 pub fn is_project_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| {
-            e.eq_ignore_ascii_case(PROJECT_EXT)
-                || e.eq_ignore_ascii_case(BINARY_EXT)
-                || e.eq_ignore_ascii_case("json")
-        })
-        .unwrap_or(false)
+        .is_some_and(|e| e.eq_ignore_ascii_case(BINARY_EXT))
 }
 
 pub fn display_name(path: Option<&Path>) -> String {
@@ -432,7 +424,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut doc = CanvasDocument::new_canvas(3, 2, RgbaColor::TRANSPARENT).unwrap();
         doc.set_pixel(1, 1, RgbaColor::rgb(9, 8, 7));
-        let p = dir.join("a.pivxel");
+        let p = dir.join("a.pvx");
         save_project(&doc, &p).unwrap();
         assert_eq!(open_any(&p).unwrap(), doc);
 
@@ -445,6 +437,17 @@ mod tests {
     }
 
     #[test]
+    fn pvx_from_a_newer_pivxel_asks_to_update() {
+        let doc = CanvasDocument::new_canvas(2, 2, RgbaColor::WHITE).unwrap();
+        let mut bytes = encode_binary_project(&doc).unwrap();
+        assert!(decode_binary_project(&bytes).is_ok());
+        bytes[4..6].copy_from_slice(&(PVX_VERSION + 1).to_le_bytes());
+        assert!(decode_binary_project(&bytes).unwrap_err().contains("newer Pivxel"));
+        bytes[4..6].copy_from_slice(&0u16.to_le_bytes());
+        assert!(decode_binary_project(&bytes).is_err());
+    }
+
+    #[test]
     fn blend_mode_round_trips_and_defaults_to_normal() {
         use crate::canvas::BlendMode;
         let dir = std::env::temp_dir().join("pivxel_project_blend_test");
@@ -452,9 +455,11 @@ mod tests {
         let mut doc = CanvasDocument::new_canvas(2, 2, RgbaColor::WHITE).unwrap();
         doc.manage_layer("create", "Shade").unwrap();
         doc.set_layer_blend(1, BlendMode::ColorBurn).unwrap();
+        // Legacy JSON projects are no longer written, but must keep opening.
         let p = dir.join("blend.pivxel");
-        save_project(&doc, &p).unwrap();
-        let text = std::fs::read_to_string(&p).unwrap();
+        let text = serde_json::to_string_pretty(&doc).unwrap();
+        std::fs::write(&p, &text).unwrap();
+        assert!(save_project(&doc, &p).is_err(), ".pivxel is open-only");
         assert!(text.contains("\"blend\": \"color_burn\""));
         assert_eq!(text.matches("\"blend\"").count(), 1, "normal layers don't write the field");
         let back = open_any(&p).unwrap();

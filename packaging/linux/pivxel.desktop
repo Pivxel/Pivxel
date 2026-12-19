@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Pivxel
+GenericName=Pixel Art Editor
+Comment=Draw and animate pixel art by hand or with Claude
+Exec=pivxel %f
+Icon=pivxel
+Terminal=false
+StartupWMClass=pivxel
+Categories=Graphics;2DGraphics;RasterGraphics;
+Keywords=pixel;sprite;animation;aseprite;art;
+MimeType=application/x-pivxel;

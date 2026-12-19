@@ -26,6 +26,7 @@ pub mod mini_preview;
 pub mod history_panel;
 pub mod effects_modal;
 pub mod hotkeys_modal;
+pub mod whats_new;
 
 use std::time::Instant;
 
@@ -145,6 +146,8 @@ pub struct NewCanvasModalState {
     pub color_mode: crate::canvas::ColorMode,
     pub background: BackgroundChoice,
     pub advanced: bool,
+    /// Last wallpaper preset clicked (index into `new_sprite::WALLPAPERS`).
+    pub wallpaper: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +170,7 @@ impl Default for NewCanvasModalState {
             color_mode: crate::canvas::ColorMode::Rgba,
             background: BackgroundChoice::Transparent,
             advanced: false,
+            wallpaper: None,
         }
     }
 }

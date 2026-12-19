@@ -44,7 +44,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 
 - **True Integer Pixel Canvas**: Crisp nearest-neighbor rendering (`1x1` up to `512x512`), checkerboard transparency backdrop, toggleable `1x1` pixel grid overlay, cursor-centered zoom, and smooth panning.
 - **Manual Drawing Tools & Shortcuts**: Pencil (`B`), Eraser (`E`), Eyedropper (`I`, or hold `Alt`), Bucket Fill (`G`), Line (`L`), Rectangle (`U`) and Ellipse (`O`) with live preview (`Shift` snaps to 45° / squares / circles, `Ctrl` fills), undo/redo history (up to 100 steps), active color hex input, and editable swatch palette.
-- **Live Bitmap Text**: Use the Text tool (`T`) to type directly onto the canvas in a crisp 5×7 pixel font. The primary swatch sets its color; click existing text to edit, drag it to move, choose a compact 3×5 font, and set scale from `0.1×` to `8.0×`. Very small scales lose glyph detail because their strokes are below one canvas pixel. Text stays editable in `.pivxel` and `.pvx` projects, and can be created or edited through the `set_text` MCP tool.
+- **Live Bitmap Text**: Use the Text tool (`T`) to type directly onto the canvas in a crisp 5×7 pixel font. The primary swatch sets its color; click existing text to edit, drag it to move, choose a compact 3×5 font, and set scale from `0.1×` to `8.0×`. Very small scales lose glyph detail because their strokes are below one canvas pixel. Text stays editable in saved projects, and can be created or edited through the `set_text` MCP tool.
 - **Selection & Move**: Marquee select (`M`), Move (`V`) with drag or arrow-key nudges (`Shift` = 8 px), cut / copy / paste / delete (`Ctrl+X / C / V`, `Del`), select all / deselect (`Ctrl+A / D`, `Esc`). Drawing tools stay inside the selection.
 - **Layers & Multi-Frame Animation**: Synchronized layer stack across frames (create, select, show/hide/toggle visibility, delete) plus a multi-frame timeline with add/duplicate/delete frame, `1–24` FPS playback preview, and Porter-Duff `source-over` alpha compositing.
 - **Animation Tags & Frame Timing**: Name frame ranges (`idle`, `walk`) as tags with forward, reverse or ping-pong playback. Shift+click frames in the timeline and press **Tag**, or click a tag bar to rename or delete it. Frames can hold longer than the FPS, and GIFs and sprite sheets can be exported per tag.
@@ -56,7 +56,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Lossless Game-Dev Export**: Export single frames or multi-frame sprite sheets (configurable column count) as lossless `.png` files with `1x`, `2x`, `4x`, or `8x` nearest-neighbor scaling.
 - **AI That Can See Its Work**: The `preview` MCP tool returns an image of the canvas with a pixel grid and coordinate rulers, and `lint` flags stray pixels, doubled corners and near-duplicate colors. Shape, mirror, outline, color-ramp and text-map (`draw_map`) tools let an assistant draw whole sprites in a few calls. The frog above was drawn by Claude this way.
 - **Reference Images**: Load a PNG as a locked, semi-transparent guide under the canvas; large images shrink to fit and center automatically.
-- **Home Tab, Menus & Projects**: File / Edit / Sprite / Layer / Frame / View menus, a Home tab with recent files and folders, and `.pivxel` project save/open (Ctrl+N / O / S / E).
+- **Home Tab, Menus & Projects**: File / Edit / Sprite / Layer / Frame / View menus, a Home tab with recent files and folders, and `.pvx` project save/open (Ctrl+N / O / S / E).
 - **New Sprite Dialog & Color Modes**: Size presets, RGBA / Grayscale / Indexed color modes (grayscale converts drawn colors, indexed snaps to the palette) and transparent / white / black / custom backgrounds.
 - **HSV Color Wheel**: Hue ring with a saturation/brightness square, synced with the palette, eyedropper and hex input.
 - **Shading**: A Shade brush (`D`) that steps pixels darker or lighter along the palette, and a `shade` MCP tool that lights whole sprites from a direction with hue-shifted shadows.
@@ -71,10 +71,11 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Sprite Sheet Import**: File > Import Sprite Sheet… cuts a PNG into frames by cell size or columns × rows, with offset and padding, a live frame count, and an option to skip empty cells. If an Aseprite or TexturePacker JSON (array or hash, like Pivxel's own sheet export) sits next to the PNG, its frame rects, durations and tags are used instead. Also `pivxel-cli import` and the `import_sprite_sheet` MCP tool.
 - **Pixel Art Snapper**: File > Pixel Art Snapper… converts a PNG that only looks like pixel art into a new crisp sprite by area-downsampling it to an exact target grid, extracting a compact palette, and nearest-color remapping the result. Choose the target size and 2–64 color palette limit.
 - **Gradient Tool** (`Shift+G`): Drag a line to fill the selection, or the same-color area under the start point when nothing is selected, from the primary to the secondary color. **Dither** (default) mixes only the two colors in an ordered 4×4 Bayer pattern, **Steps** bands through the palette colors between them (or a few blended bands if they aren't both in the palette), **Smooth** blends RGBA. Linear or radial, live preview, `Shift` snaps to 45°, respects layer locks and alpha lock, one undo step. Symmetry doesn't apply to gradients.
-- **Layer Blend Modes**: Normal, Multiply, Screen, Overlay, Darken, Lighten, Color Dodge, Color Burn, Hard Light, Soft Light, Difference, Exclusion, Addition and Subtract (W3C formulas). Click the mode button next to the layer opacity slider to cycle (right-click goes back). Used on the canvas, in previews and in every export, and saved in `.pivxel` projects.
+- **Layer Blend Modes**: Normal, Multiply, Screen, Overlay, Darken, Lighten, Color Dodge, Color Burn, Hard Light, Soft Light, Difference, Exclusion, Addition and Subtract (W3C formulas). Click the mode button next to the layer opacity slider to cycle (right-click goes back). Used on the canvas, in previews and in every export, and saved in projects.
 - **Tiled Mode**: View > Tiled Mode shows the canvas repeated 3x3 (Both), 3x1 (X only) or 1x3 (Y only) to check that textures tile seamlessly. Pencil, Eraser, Shade, Bucket and Eyedropper work on any copy and wrap around the edges. Copies are dimmed (View > Dim Tiled Copies to turn off).
 - **2.5D Sprite Stacking**: Treat visible layers as horizontal Z-slices (`View > 2.5D Stack Preview`) with a live rotatable turntable, auto-spin, Z-step thickness, depth shading and RotSprite mode. Export 8–32 angle turntable sprite sheets or spinning GIFs from `File > Export > Stack`, `pivxel-cli export --stack-sheet / --stack-gif`, or the `export_stack` MCP tool, and let Claude inspect 2.5D turnarounds with `preview` (`stack_angle` / `stack_angles`).
-- **Binary `.pvx` Save Format**: Save compact zlib-compressed binary projects as `.pvx` (alongside human-readable `.pivxel` JSON). Both open seamlessly from `File > Open`, `pivxel-cli`, and MCP `load_project`.
+- **Wallpaper Presets**: The New Sprite dialog has 1080p, 1200p, 1440p and 4K presets that pick a canvas size and export scale to fill the screen exactly, with every pixel sharp.
+- **`.pvx` Projects**: Projects are saved as compact zlib-compressed `.pvx` files. Older `.pivxel` JSON projects still open from `File > Open`, `pivxel-cli` and MCP `load_project`, but are no longer saved or updated; saving one writes a `.pvx`.
 - **Timeline Audio Track**: Load `.wav`, `.mp3`, `.ogg`, or `.flac` audio (`Frame > Load Audio...`) with a live pixel waveform drawn across your frames, synced `Space` playback, mute toggle, and `Frame > Fit Frames to Audio`.
 - **Live Mini-Preview**: Toggle `View > Mini Preview` for an actual-size `1x–4x` preview window with independent animation playback while painting zoomed in.
 - **GUI Outline, Auto-Shade & Remap to Palette**: One-click `Sprite > Outline...`, `Sprite > Auto-Shade...` (3×3 light compass), and `Sprite > Remap to Palette...` (with optional 4×4 Bayer dithering), plus the `remap_palette` MCP tool.
@@ -100,6 +101,15 @@ cargo build --release
 cargo run
 ```
 
+### Linux: add Pivxel to your app menu
+
+```bash
+cargo build --release --workspace
+./packaging/linux/install.sh
+```
+
+This installs for your user only, without `sudo`, and opens `.pvx` projects with Pivxel when you double-click them. Run `./packaging/linux/install.sh --uninstall` to remove it.
+
 ---
 
 ## CLI Reference
@@ -120,13 +130,13 @@ When running in GUI mode, Pivxel also exposes `GET /health` on `http://127.0.0.1
 `pivxel-cli` is a separate, window-free exe for build scripts and terminals (`cargo build --release -p pivxel-cli`). Run it with no arguments for the banner and help.
 
 ```sh
-pivxel-cli new frog.pivxel --size 32x32 --frames 6
-pivxel-cli info frog.pivxel
-pivxel-cli run frog.pivxel set_tag '{"name":"walk","from":2,"to":5,"direction":"ping_pong"}'
-pivxel-cli export frog.pivxel --tag walk --sheet out/frog_walk.png --json --gif out/frog_walk.gif --scale 2
-pivxel-cli preview frog.pivxel --tag walk --onion prev -o check.png
+pivxel-cli new frog.pvx --size 32x32 --frames 6
+pivxel-cli info frog.pvx
+pivxel-cli run frog.pvx set_tag '{"name":"walk","from":2,"to":5,"direction":"ping_pong"}'
+pivxel-cli export frog.pvx --tag walk --sheet out/frog_walk.png --json --gif out/frog_walk.gif --scale 2
+pivxel-cli preview frog.pvx --tag walk --onion prev -o check.png
 pivxel-cli tools
-pivxel-cli import hero_sheet.png hero.pivxel --cell 16x16 --padding 1
+pivxel-cli import hero_sheet.png hero.pvx --cell 16x16 --padding 1
 ```
 
 `run` calls any MCP tool by name on the file and saves it if the tool changed it (`--out` to save elsewhere, `--image-out` to keep an image the tool returns).
@@ -199,7 +209,7 @@ Pivxel exposes 79 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `list_history` / `jump_history` | `step` *(jump_history, required)* | List the undo steps with a label each, or jump straight to one (`0` = before the oldest step kept). |
 | `export_png` | `path` *(string, required)*, `frame_index`, `scale` *(optional)* | Export a frame as a lossless nearest-neighbor PNG. |
 | `export_sprite_sheet` | `path` *(string, required)*, `scale`, `columns`, `tag`, `json` *(optional)* | Export all frames, or one tag's, as a lossless sprite-sheet PNG. `json: true` also writes `<name>.json` (frame rects, durations, tags) in Aseprite's array format, which most engine importers read. |
-| `save_project` / `load_project` | `path` *(string, required)* | Save or restore an editable JSON project containing layers, frames, palette, and FPS. |
+| `save_project` / `load_project` | `path` *(string, required)* | Save (`.pvx`) or restore (`.pvx`, or legacy `.pivxel`) an editable project containing layers, frames, palette, and FPS. |
 | `get_canvas_state` | `include_pixels`, `frame_index`, `include_layer_pixels` *(optional)* | Returns dimensions, frames, FPS, revision, layers (including opacity and blend mode), palette, and composited pixel data. A non-active frame can be inspected without changing selection; optional sparse per-layer pixels are available for debugging and iterative edits. |
 | `preview` | `frames` (`active`/`all`), `frame_index`, `scale`, `grid`, `rulers`, `reference` (`auto`/`off`/`under`/`side`), `background`, `layer`, `columns`, `tag`, `onion` (`off`/`prev`/`next`/`both`), `tiled` (`off`/`both`/`x`/`y`) *(all optional)* | Returns a PNG **image** of the canvas scaled up with a pixel grid (bold every 8 px) and x/y coordinate rulers, so the AI can see its work. Can show all frames (or one tag's) side by side, ghost the previous frame (red) and next frame (blue) under each one to check motion, and show the reference image underneath or next to it. |
 | `load_reference` / `set_reference` / `clear_reference` | `path`, `x`, `y`, `opacity` (0..1), `visible` | Locked reference PNG drawn under the canvas in the GUI and in previews; never exported or edited. Loading returns the colors it uses. |

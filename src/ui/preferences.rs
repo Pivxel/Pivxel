@@ -184,7 +184,7 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
     y += GLYPH_H + 5;
     let mins = [0u32, 1, 5, 10];
     let cur = mins.iter().position(|m| *m == d.autosave_minutes).unwrap_or(0);
-    let tip = "Saves sprites that already have a .pivxel file";
+    let tip = "Saves sprites that already have a .pvx file";
     if let Some(i) = choice_row(ui, left, y, "Autosave", &[("Off", tip), ("1 min", tip), ("5 min", tip), ("10 min", tip)], cur) {
         d.autosave_minutes = mins[i];
     }

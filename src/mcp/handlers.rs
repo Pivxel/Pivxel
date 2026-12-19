@@ -303,7 +303,7 @@ fn base_tool_definitions() -> Value {
         },
         {
             "name": "save_project",
-            "description": "Save the editable canvas, layers, frames, palette, and FPS as a Pivxel JSON project.",
+            "description": "Save the editable canvas, layers, frames, palette, and FPS as a Pivxel .pvx project. The path must end in .pvx.",
             "inputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }
         },
         {
@@ -1001,7 +1001,7 @@ fn call_save_project(
     if path.trim().is_empty() { return Ok((tool_err("Project path cannot be empty".to_string()), false)); }
     let guard = state.lock().map_err(|_| (INVALID_PARAMS, "StudioState lock poisoned".to_string()))?;
     match crate::project::save_project(&guard.doc, Path::new(path)) {
-        Ok(()) => Ok((tool_ok(json!({"path": path, "width": guard.doc.width, "height": guard.doc.height, "frames": guard.doc.frames.len(), "format": if crate::project::is_binary_project_path(Path::new(path)) { "pvx" } else { "pivxel" }}).to_string()), false)),
+        Ok(()) => Ok((tool_ok(json!({"path": path, "width": guard.doc.width, "height": guard.doc.height, "frames": guard.doc.frames.len(), "format": "pvx"}).to_string()), false)),
         Err(e) => Ok((tool_err(e), false)),
     }
 }

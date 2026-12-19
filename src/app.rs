@@ -65,6 +65,7 @@ struct UiConvergenceSnapshot {
     viewport_needs_fit: bool,
     playback_playing: bool,
     new_canvas_open: bool,
+    whats_new_open: bool,
     new_canvas_preserve: bool,
     new_canvas_error: Option<String>,
     export_open: bool,
@@ -106,6 +107,7 @@ impl UiConvergenceSnapshot {
             viewport_needs_fit: app.viewport.needs_fit,
             playback_playing: app.playback.playing,
             new_canvas_open: app.new_canvas_modal.open,
+            whats_new_open: app.whats_new.open,
             new_canvas_preserve: app.new_canvas_modal.preserve_existing,
             new_canvas_error: app.new_canvas_modal.error.clone(),
             export_open: app.export_modal.open,
@@ -150,6 +152,7 @@ pub struct PivxelApp {
     pub remap_modal: RemapPaletteModalState,
     pub color_adjust_modal: ColorAdjustModalState,
     pub hotkeys_modal: HotkeysModalState,
+    pub whats_new: crate::ui::whats_new::WhatsNewState,
     pub audio: crate::audio::TimelineAudio,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
     tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
@@ -252,6 +255,7 @@ impl PivxelApp {
             remap_modal: Default::default(),
             color_adjust_modal: Default::default(),
             hotkeys_modal: Default::default(),
+            whats_new: Default::default(),
             audio: Default::default(),
             tile_dialogs: Default::default(),
             tileset_panel: Default::default(),
@@ -647,6 +651,10 @@ impl PivxelApp {
                 if !notes.is_empty() {
                     msg.push_str(&format!(" (not imported: {})", notes.join(", ")));
                 }
+                let legacy = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(project::PROJECT_EXT) || e.eq_ignore_ascii_case("json"));
+                if legacy {
+                    msg.push_str(". Old format: Save makes a .pvx copy");
+                }
                 self.set_notice(Ok(msg));
             }
             Err(e) => self.set_notice(Err(e)),
@@ -657,36 +665,21 @@ impl PivxelApp {
     fn save(&mut self, save_as: bool) -> bool {
         let target = match (&self.current_path, save_as) {
             (Some(p), false) if project::is_project_path(p) => Some(p.clone()),
-            _ => self.pick_save_path(false),
+            _ => self.pick_save_path(),
         };
         let Some(path) = target else { return false };
         self.write_project_to(&path)
     }
 
-    /// Ask for a `.pvx` binary project path and save compact binary format.
-    fn save_binary(&mut self) -> bool {
-        let Some(path) = self.pick_save_path(true) else { return false };
-        self.write_project_to(&path)
-    }
-
-    fn pick_save_path(&self, binary_default: bool) -> Option<PathBuf> {
-        let ext = if binary_default { project::BINARY_EXT } else { project::PROJECT_EXT };
+    fn pick_save_path(&self) -> Option<PathBuf> {
+        let ext = project::BINARY_EXT;
         let default_name = self
             .current_path
             .as_deref()
             .and_then(|p| p.file_stem())
             .map(|s| format!("{}.{}", s.to_string_lossy(), ext))
             .unwrap_or_else(|| format!("sprite.{}", ext));
-        let mut dlg = rfd::FileDialog::new();
-        if binary_default {
-            dlg = dlg
-                .add_filter("Pivxel Binary project (*.pvx)", &[project::BINARY_EXT])
-                .add_filter("Pivxel JSON project (*.pivxel)", &[project::PROJECT_EXT]);
-        } else {
-            dlg = dlg
-                .add_filter("Pivxel JSON project (*.pivxel)", &[project::PROJECT_EXT])
-                .add_filter("Pivxel Binary project (*.pvx)", &[project::BINARY_EXT]);
-        }
+        let mut dlg = rfd::FileDialog::new().add_filter("Pivxel project (*.pvx)", &[ext]);
         dlg = dlg.set_file_name(&default_name);
         if let Some(dir) = self.current_path.as_deref().and_then(|p| p.parent()) {
             dlg = dlg.set_directory(dir);
@@ -797,9 +790,6 @@ impl PivxelApp {
             }
             SaveAs => {
                 self.save(true);
-            }
-            SaveBinary => {
-                self.save_binary();
             }
             Export => {
                 self.export_modal.status = None;
@@ -1237,7 +1227,7 @@ impl PivxelApp {
                 return;
             }
         }
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.color_adjust_modal.open || self.hotkeys_modal.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.color_adjust_modal.open || self.hotkeys_modal.open || self.whats_new.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -1260,6 +1250,7 @@ impl PivxelApp {
                     self.remap_modal.open = false;
                     self.color_adjust_modal.open = false;
                     self.hotkeys_modal.open = false;
+                    self.whats_new.open = false;
                 }
             }
             return;
@@ -1465,7 +1456,8 @@ impl PivxelApp {
             || self.shade_modal.open
             || self.remap_modal.open
             || self.color_adjust_modal.open
-            || self.hotkeys_modal.open;
+            || self.hotkeys_modal.open
+            || self.whats_new.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -1692,6 +1684,7 @@ impl PivxelApp {
                 crate::ui::tilemap_ui::show_terrain_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.terrain);
                 crate::ui::tilemap_ui::show_anim_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.anim);
                 imported_sheet = crate::ui::sheet_import_modal::show_sheet_import_modal(&mut ui, &mut self.sheet_import);
+                crate::ui::whats_new::show_whats_new(&mut ui, &mut self.whats_new);
             } else {
                 ui.modal_blocking = false;
                 menu_action = show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx, &self.mod_menu);
@@ -1729,10 +1722,14 @@ impl PivxelApp {
         }
         if let Some(outcome) = new_sprite {
             self.view = View::Editor;
+            if let Some(p) = self.new_canvas_modal.active_wallpaper() {
+                self.export_modal.scale = p.scale;
+            }
             if outcome == NewSpriteOutcome::Created {
                 self.shared_state.lock().expect("studio state lock").doc.set_fps(self.prefs.default_fps);
                 self.current_path = None;
                 self.mark_saved();
+                self.whats_new.open = true;
             }
         }
         if let Some(a) = tab_action {
@@ -2048,9 +2045,15 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
             .and_then(|(w, h, rgba)| Icon::from_rgba(rgba, w, h).ok());
 
         let mut attrs = Window::default_attributes()
-            .with_title("Pivxel â Pixel Art Studio")
+            .with_title("Pivxel — Pixel Art Studio")
             .with_inner_size(LogicalSize::new(1200.0, 760.0))
             .with_min_inner_size(LogicalSize::new(640.0, 420.0));
+        // Linux desktops find the app's icon by matching this to pivxel.desktop.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            attrs = attrs.with_name("pivxel", "pivxel");
+        }
         if let Some(ic) = icon {
             // On Windows the taskbar uses the big icon, which with_window_icon
             // does not set, so give it the same (possibly seasonal) image.

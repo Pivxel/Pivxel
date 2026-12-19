@@ -27,7 +27,7 @@ struct Cli {
 enum Cmd {
     /// Create an empty sprite project
     New {
-        /// Where to save it (.pivxel)
+        /// Where to save it (.pvx)
         file: PathBuf,
         /// Canvas size, WxH
         #[arg(long, default_value = "32x32")]
@@ -138,7 +138,7 @@ enum Cmd {
     Import {
         /// The sheet PNG
         sheet: PathBuf,
-        /// Where to save the sprite (.pivxel)
+        /// Where to save the sprite (.pvx)
         out: PathBuf,
         /// Cell size, WxH (e.g. 16x16)
         #[arg(long)]
@@ -363,7 +363,7 @@ fn import_sheet(
 ) -> Result<(), String> {
     use pivxel::sheet_import::{build_document, find_sheet_json, parse_pair, parse_sheet_json, GridSpec, SheetImage};
     if !is_project_path(out) {
-        return Err("The output is a project; give it a .pivxel name".into());
+        return Err("The output is a project; give it a .pvx name".into());
     }
     let img = SheetImage::load(sheet)?;
     let pair = |s: &str, what: &str| parse_pair(s).ok_or_else(|| format!("--{} must look like 16,16 or 16x16, got '{}'", what, s));
@@ -417,7 +417,7 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
 
 fn new(file: &Path, size: &str, frames: usize, fps: u32) -> Result<(), String> {
     if !is_project_path(file) {
-        return Err("Project files end in .pivxel".into());
+        return Err("Project files end in .pvx".into());
     }
     if file.exists() {
         return Err(format!("{} already exists", file.display()));
@@ -515,11 +515,11 @@ fn run_tool(file: &Path, tool: &str, args: &str, out: Option<PathBuf>, image_out
                 done(&target, "saved");
             }
         } else {
-            return Err(format!("Don't know how to save {}; use .pivxel or .png", target.display()));
+            return Err(format!("Don't know how to save {}; pass --out <file.pvx> or <file.png>", target.display()));
         }
         if failed {
             return Err(format!(
-                "{} has frames or layers a PNG can't hold; pass --out <file.pivxel> to keep them",
+                "{} has frames or layers a PNG can't hold; pass --out <file.pvx> to keep them",
                 target.display()
             ));
         }
