@@ -80,6 +80,7 @@ jobs:
           cp -r examples/mods "dist/$NAME/example-mods"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/pivxel.exe target/release/pivxel-cli.exe "dist/$NAME/"
+            cp target/release/*.dll "dist/$NAME/"
             cd dist && 7z a -tzip "$NAME.zip" "$NAME"
           else
             cp target/release/pivxel target/release/pivxel-cli "dist/$NAME/"
