@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CustomCursor, Icon, Window, WindowId};
 use crate::ui::cursors::{cursor_rgba, CursorKind};
@@ -43,9 +43,13 @@ use crate::ui::{
     PlaybackState,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum PivxelEvent {
     Repaint,
+    GpuDownloadProgress(u8),
+    GpuDownloadComplete(Result<(), String>),
+    Turbo2DownloadProgress(u8),
+    Turbo2DownloadComplete(Result<(), String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +141,9 @@ pub struct PivxelApp {
     pub viewport: CanvasViewportState,
     pub playback: PlaybackState,
     pub new_canvas_modal: NewCanvasModalState,
+    pub generate_sprite_modal: crate::ui::generate_modal::GenerateSpriteModalState,
+    gpu_setup_modal: crate::ui::gpu_setup_modal::GpuSetupModalState,
+    turbo2_download_modal: crate::ui::turbo2_download_modal::Turbo2DownloadModalState,
     pub export_modal: ExportModalState,
     pub prefs_modal: crate::ui::preferences::PreferencesModalState,
     pub tilemap_modal: crate::ui::tilemap_ui::TilemapModalState,
@@ -213,6 +220,9 @@ pub struct PivxelApp {
     pub sheet_import: crate::ui::sheet_import_modal::SheetImportModalState,
     /// Lua mods from the mods folder, loaded when the window opens.
     pub mods: crate::mods::ModManager,
+    turbo2_model: Option<crate::turbo2::Model>,
+    pending_generation: Option<String>,
+    event_proxy: Option<EventLoopProxy<PivxelEvent>>,
     /// The Mods menu rows, rebuilt when mods load.
     mod_menu: Vec<crate::mods::ModMenuEntry>,
 }
@@ -240,6 +250,9 @@ impl PivxelApp {
             viewport: CanvasViewportState::default(),
             playback: PlaybackState::default(),
             new_canvas_modal: NewCanvasModalState::default(),
+            generate_sprite_modal: Default::default(),
+            gpu_setup_modal: Default::default(),
+            turbo2_download_modal: Default::default(),
             export_modal: ExportModalState::default(),
             prefs_modal: Default::default(),
             tilemap_modal: Default::default(),
@@ -308,12 +321,19 @@ impl PivxelApp {
             cursor_cache: std::collections::HashMap::new(),
             sheet_import: Default::default(),
             mods: Default::default(),
+            turbo2_model: None,
+            pending_generation: None,
+            event_proxy: None,
             mod_menu: Vec::new(),
         }
     }
 
     pub fn framebuffer(&self) -> &PixelBuffer {
         &self.fb
+    }
+
+    pub fn set_event_proxy(&mut self, proxy: EventLoopProxy<PivxelEvent>) {
+        self.event_proxy = Some(proxy);
     }
 
     /// Put the UI in a named state for headless snapshots (examples/ui_snapshot.rs).
@@ -784,6 +804,7 @@ impl PivxelApp {
         let state = self.shared_state.clone();
         match action {
             NewSprite => self.open_new_sprite_dialog(),
+            GenerateSprite => self.generate_sprite_modal.open = true,
             Open => self.open_dialog(None),
             Save => {
                 self.save(false);
@@ -1202,6 +1223,69 @@ impl PivxelApp {
         self.set_notice(Ok(msg));
     }
 
+    fn generate_sprite(&mut self, prompt: String) {
+        let custom_folder = std::env::var_os("PIVXEL_TURBO2_MODEL").map(PathBuf::from);
+        let folder = match custom_folder.as_ref() {
+            Some(folder) => folder.clone(),
+            None => match crate::turbo2_assets::folder() {
+                Ok(folder) => folder,
+                Err(error) => {
+                    self.set_notice(Err(error));
+                    return;
+                }
+            },
+        };
+        if custom_folder.is_none() && !crate::turbo2_assets::is_installed(&folder) {
+            self.pending_generation = Some(prompt);
+            self.turbo2_download_modal.open = true;
+            self.turbo2_download_modal.error = None;
+            self.request_redraw();
+            return;
+        }
+        if !folder.join("pivai.onnx").is_file() || !folder.join("words.json").is_file() {
+            self.set_notice(Err(format!("Turbo 2 model files are missing from {}", folder.display())));
+            return;
+        }
+        let result = (|| -> Result<(CanvasDocument, String), String> {
+            if self.turbo2_model.is_none() {
+                crate::gpu::load();
+                self.turbo2_model = Some(crate::turbo2::Model::load(&folder)?);
+            }
+            let drawing = self.turbo2_model.as_mut().expect("Turbo 2 loaded").draw(&prompt, 1)?;
+            let rgba = drawing.sprites.into_iter().next().ok_or("Turbo 2 returned no sprite")?;
+            let mut doc = CanvasDocument::new_canvas(drawing.size as u32, drawing.size as u32, RgbaColor::TRANSPARENT)?;
+            doc.frames[0].layers[0].name = "Turbo 2".into();
+            doc.frames[0].layers[0].pixels = rgba
+                .chunks_exact(4)
+                .map(|p| RgbaColor::new(p[0], p[1], p[2], p[3]))
+                .collect();
+            let mut msg = format!("Turbo 2 generated a {}x{} sprite", drawing.size, drawing.size);
+            if !drawing.unknown.is_empty() {
+                msg.push_str(&format!("; unrecognized words: {}", drawing.unknown.join(", ")));
+            }
+            if !drawing.fixed.is_empty() {
+                msg.push_str("; corrected spelling: ");
+                msg.push_str(&drawing.fixed.iter().map(|(typed, meant)| format!("{typed} → {meant}")).collect::<Vec<_>>().join(", "));
+            }
+            Ok((doc, msg))
+        })();
+        match result {
+            Ok((doc, msg)) => self.install_imported_sheet(doc, msg),
+            Err(error)
+                if !crate::gpu::is_complete()
+                    && crate::gpu::download_available()
+                    && error.contains("Could not initialize Turbo 2's CUDA provider") =>
+            {
+                self.pending_generation = Some(prompt);
+                self.gpu_setup_modal.open = true;
+                self.gpu_setup_modal.error = None;
+                self.set_notice(Err("Turbo 2 needs the NVIDIA CUDA runtime files".into()));
+                self.request_redraw();
+            }
+            Err(error) => self.set_notice(Err(format!("Turbo 2: {error}"))),
+        }
+    }
+
     fn handle_shortcuts(&mut self) {
         if let Some((frame, layer)) = self.text_tool.target() {
             let selection_changed = {
@@ -1443,6 +1527,9 @@ impl PivxelApp {
         let home_rect = Rect::new(0, TOOLBAR_Y, w, h - TOOLBAR_Y);
 
         let modal_open = self.new_canvas_modal.open
+            || self.generate_sprite_modal.open
+            || self.gpu_setup_modal.open
+            || self.turbo2_download_modal.open
             || self.export_modal.open
             || self.prefs_modal.open
             || self.tile_dialogs.any_open()
@@ -1535,6 +1622,9 @@ impl PivxelApp {
         let mut saved_prefs = None;
         let mut tilemap_msg = None;
         let mut imported_sheet = None;
+        let mut generated_prompt = None;
+        let mut gpu_setup_action = None;
+        let mut turbo2_download_action = None;
         let mut snapped_doc = None;
         let mut effect_notice: Option<Result<String, String>> = None;
         let mut saved_hotkeys: Option<crate::prefs::ToolHotkeys> = None;
@@ -1684,6 +1774,9 @@ impl PivxelApp {
                 crate::ui::tilemap_ui::show_terrain_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.terrain);
                 crate::ui::tilemap_ui::show_anim_modal(&mut ui, &self.shared_state, &mut self.tile_dialogs.anim);
                 imported_sheet = crate::ui::sheet_import_modal::show_sheet_import_modal(&mut ui, &mut self.sheet_import);
+                generated_prompt = crate::ui::generate_modal::show_generate_sprite_modal(&mut ui, &mut self.generate_sprite_modal);
+                gpu_setup_action = crate::ui::gpu_setup_modal::show_gpu_setup_modal(&mut ui, &mut self.gpu_setup_modal);
+                turbo2_download_action = crate::ui::turbo2_download_modal::show_turbo2_download_modal(&mut ui, &mut self.turbo2_download_modal);
                 crate::ui::whats_new::show_whats_new(&mut ui, &mut self.whats_new);
             } else {
                 ui.modal_blocking = false;
@@ -1698,6 +1791,51 @@ impl PivxelApp {
         }
         if let Some((doc, msg)) = imported_sheet {
             self.install_imported_sheet(doc, msg);
+        }
+        if let Some(prompt) = generated_prompt {
+            self.generate_sprite(prompt);
+        }
+        if let Some(action) = gpu_setup_action {
+            match action {
+                crate::ui::gpu_setup_modal::GpuSetupAction::Download => {
+                    if let Some(proxy) = self.event_proxy.clone() {
+                        std::thread::spawn(move || {
+                            let progress_proxy = proxy.clone();
+                            let result = crate::gpu::download(|progress| {
+                                let _ = progress_proxy.send_event(PivxelEvent::GpuDownloadProgress(progress));
+                            });
+                            let _ = proxy.send_event(PivxelEvent::GpuDownloadComplete(result));
+                        });
+                    } else {
+                        self.gpu_setup_modal.downloading = false;
+                        self.gpu_setup_modal.error = Some("GPU setup is only available in the desktop app".into());
+                    }
+                }
+                crate::ui::gpu_setup_modal::GpuSetupAction::Cancel => {
+                    self.pending_generation = None;
+                }
+            }
+        }
+        if let Some(action) = turbo2_download_action {
+            match action {
+                crate::ui::turbo2_download_modal::Turbo2DownloadAction::Download => {
+                    if let Some(proxy) = self.event_proxy.clone() {
+                        std::thread::spawn(move || {
+                            let progress_proxy = proxy.clone();
+                            let result = crate::turbo2_assets::download(|progress| {
+                                let _ = progress_proxy.send_event(PivxelEvent::Turbo2DownloadProgress(progress));
+                            }).map(|_| ());
+                            let _ = proxy.send_event(PivxelEvent::Turbo2DownloadComplete(result));
+                        });
+                    } else {
+                        self.turbo2_download_modal.downloading = false;
+                        self.turbo2_download_modal.error = Some("Download requires the desktop app".into());
+                    }
+                }
+                crate::ui::turbo2_download_modal::Turbo2DownloadAction::Cancel => {
+                    self.pending_generation = None;
+                }
+            }
         }
         if let Some((doc, msg)) = snapped_doc {
             self.install_imported_sheet(doc, msg);
@@ -2089,6 +2227,45 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
             PivxelEvent::Repaint => {
                 // An MCP client changed the sprite: show it.
                 self.view = View::Editor;
+                self.request_redraw();
+            }
+            PivxelEvent::GpuDownloadProgress(progress) => {
+                self.gpu_setup_modal.progress = progress;
+                self.request_redraw();
+            }
+            PivxelEvent::GpuDownloadComplete(result) => {
+                self.gpu_setup_modal.downloading = false;
+                match result {
+                    Ok(()) => {
+                        self.gpu_setup_modal.open = false;
+                        self.set_notice(Ok("Turbo 2 GPU files downloaded and checked".into()));
+                        if let Some(prompt) = self.pending_generation.take() {
+                            self.generate_sprite(prompt);
+                        }
+                    }
+                    Err(error) => {
+                        self.gpu_setup_modal.error = Some(error);
+                    }
+                }
+                self.request_redraw();
+            }
+            PivxelEvent::Turbo2DownloadProgress(progress) => {
+                self.turbo2_download_modal.progress = progress;
+                self.request_redraw();
+            }
+            PivxelEvent::Turbo2DownloadComplete(result) => {
+                self.turbo2_download_modal.downloading = false;
+                match result {
+                    Ok(()) => {
+                        self.turbo2_download_modal.open = false;
+                        if let Some(prompt) = self.pending_generation.take() {
+                            self.generate_sprite(prompt);
+                        }
+                    }
+                    Err(error) => {
+                        self.turbo2_download_modal.error = Some(error);
+                    }
+                }
                 self.request_redraw();
             }
         }

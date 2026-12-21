@@ -71,7 +71,7 @@ fn run_gui(cli: &Cli) -> Result<(), String> {
     let proxy = event_loop.create_proxy();
 
     let state = StudioState::new_shared();
-    let repaint = build_repaint_callback(proxy);
+    let repaint = build_repaint_callback(proxy.clone());
     let prefs = Preferences::load();
 
     let (mcp_status, http_handle) = if cli.no_mcp_http || !prefs.mcp_enabled {
@@ -92,6 +92,7 @@ fn run_gui(cli: &Cli) -> Result<(), String> {
     };
 
     let mut app = PivxelApp::new(state, mcp_status, http_handle);
+    app.set_event_proxy(proxy);
     app.start_on_home();
     if let Some(file) = &cli.file {
         app.open_path_unchecked(file);

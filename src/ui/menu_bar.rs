@@ -9,6 +9,7 @@ use super::pixui::{PixUi, Rect, SimpleKey};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     NewSprite,
+    GenerateSprite,
     Open,
     Save,
     SaveAs,
@@ -210,6 +211,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
             "File",
             vec![
                 item("New Sprite...", "Ctrl+N", NewSprite, true),
+                item("Generate Sprite with Turbo 2...", "", GenerateSprite, true),
                 item("Open...", "Ctrl+O", Open, true),
                 item("Import Sprite Sheet...", "", ImportSpriteSheet, true),
                 Entry::Sep,

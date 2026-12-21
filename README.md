@@ -58,6 +58,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Reference Images**: Load a PNG as a locked, semi-transparent guide under the canvas; large images shrink to fit and center automatically.
 - **Home Tab, Menus & Projects**: File / Edit / Sprite / Layer / Frame / View menus, a Home tab with recent files and folders, and `.pvx` project save/open (Ctrl+N / O / S / E).
 - **New Sprite Dialog & Color Modes**: Size presets, RGBA / Grayscale / Indexed color modes (grayscale converts drawn colors, indexed snaps to the palette) and transparent / white / black / custom backgrounds.
+- **Turbo 2 Sprite Generation**: File > Generate Sprite with Turbo 2… downloads the 16×16 PivAi model from its GitHub release on first use, then opens generated sprites as editable Pivxel canvases. Generation requires an NVIDIA GPU with CUDA; it never falls back to CPU. On Linux, Pivxel can also download the CUDA 12 and cuDNN 9 runtime files from PyPI after you approve a 1.7 GB download. Set `PIVXEL_TURBO2_MODEL` to use another folder containing `pivai.onnx` and `words.json`. Model and training-data credits are in [`model/turbo2/CREDITS.md`](model/turbo2/CREDITS.md).
 - **HSV Color Wheel**: Hue ring with a saturation/brightness square, synced with the palette, eyedropper and hex input.
 - **Shading**: A Shade brush (`D`) that steps pixels darker or lighter along the palette, and a `shade` MCP tool that lights whole sprites from a direction with hue-shifted shadows.
 - **Preferences** (`Ctrl+,`): UI scale 1x-4x, grid strength, checkerboard colors, colorblind-friendly onion-skin colors, default new-sprite size and FPS, MCP server on/off and port, a one-click Claude Code setup command, and autosave.
@@ -88,18 +89,23 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 
 ## Installation & Building from Source
 
-Requires the Rust toolchain (`cargo` / `rustc`).
+Requires the Rust toolchain (`cargo` / `rustc`). Turbo 2 generation requires an NVIDIA GPU with CUDA; there is no CPU inference path.
 
 ```bash
 git clone https://github.com/Pivxel/Pivxel.git
 cd Pivxel
 
-# Build release binary (target/release/pivxel or target/release/pivxel.exe)
-cargo build --release
+# On Linux with NVIDIA CUDA, prepare ONNX Runtime's library folders, build, and launch
+./gpu.sh
 
-# Or run directly in development mode
-cargo run
+# Build without launching
+./gpu.sh --build-only
+
+# Build and launch a debug binary
+./gpu.sh --debug
 ```
+
+`gpu.sh` works around an `ort-sys` 2.0.0-rc.10 directory-layout bug and sets the CUDA provider library path. Turbo 2 will return an error if CUDA cannot initialize.
 
 ### Linux: add Pivxel to your app menu
 
