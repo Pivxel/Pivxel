@@ -23,6 +23,7 @@ refresh() {
 
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$bin/pivxel" "$bin/pivxel-cli" "$data/applications/pivxel.desktop" "$data/mime/packages/pivxel.xml"
+    rm -f "$bin"/libonnxruntime_providers_*.so
     for s in 64 128 256 512; do
         rm -f "$data/icons/hicolor/${s}x${s}/apps/pivxel.png"
     done
@@ -40,6 +41,10 @@ install -Dm755 "$bin_src/pivxel" "$bin/pivxel"
 if [ -x "$bin_src/pivxel-cli" ]; then
     install -Dm755 "$bin_src/pivxel-cli" "$bin/pivxel-cli"
 fi
+for lib in "$bin_src"/libonnxruntime_providers_*.so; do
+    [ -f "$lib" ] || continue
+    install -Dm755 "$lib" "$bin/$(basename "$lib")"
+done
 for s in 64 128 256 512; do
     install -Dm644 "$here/icons/pivxel-$s.png" "$data/icons/hicolor/${s}x${s}/apps/pivxel.png"
 done
