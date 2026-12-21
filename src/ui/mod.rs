@@ -25,6 +25,9 @@ pub mod stack_preview;
 pub mod mini_preview;
 pub mod history_panel;
 pub mod effects_modal;
+pub mod generate_modal;
+pub mod gpu_setup_modal;
+pub mod turbo2_download_modal;
 pub mod hotkeys_modal;
 pub mod whats_new;
 

@@ -1,10 +1,11 @@
 # Builds the Linux and Windows zips.
 #   Try a build:  Actions tab > Release > Run workflow (makes zips, no release)
-#   Release:      git tag v1.0.0 && git push origin v1.0.0 (makes a draft release)
+#   Release:      git tag v1.1.0 && git push origin v1.1.0 (makes a draft release)
 name: Release
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
     tags: ["v*"]
 
