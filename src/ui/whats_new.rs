@@ -8,19 +8,19 @@ use super::pixui::{PixUi, Rect, SimpleKey};
 use super::skin::IconKind;
 
 const MASTHEAD: &str = "THE PIVXEL PRESS";
-const ISSUE: &str = "Issue No. 1";
-const VERSION: &str = "Version 1.0";
-const HEADLINE: &str = "PIVXEL TURNS 1.0";
-const SUBHEAD: &str = "Now at home on Linux";
+const ISSUE: &str = "Issue No. 2";
+const VERSION: &str = "Version 1.2";
+const HEADLINE: &str = "MP4S WITH MUSIC";
+const SUBHEAD: &str = "Pivxel 1.2 exports video";
 /// One story per column: title, text.
 const STORIES: [(&str, &str); 2] = [
     (
-        "Linux comes first",
-        "Linux is now the long-term support platform. Windows still gets updates and bug fixes, but new features may come later or not at all.",
+        "Made for Shorts",
+        "Export > MP4 turns your animation into a sharp 60 fps video, with the timeline's song. Pick Short, Wide, Square or just the sprite.",
     ),
     (
-        "One save format",
-        "Projects now save as small .pvx files. Old .pivxel projects still open, and saving one makes a .pvx copy.",
+        "Needs ffmpeg",
+        "Video export uses ffmpeg, a free program. If you don't have it, Pivxel tells you how to get it.",
     ),
 ];
 

@@ -1253,7 +1253,7 @@ mod tests {
             Some(&cb),
         )
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 79);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 80);
     }
 
     #[test]

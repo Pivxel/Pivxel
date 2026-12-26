@@ -52,6 +52,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Onion Skinning, Layer Opacity & Locks**: See the previous (red) and next (blue) frames while animating, set per-layer opacity, and lock layers so stray strokes can't touch them.
 - **Built-in MCP Server & Live Bridge**: Exposes Streamable HTTP (`POST /mcp`), legacy HTTP+SSE (`GET /sse` + `POST /message`), stdio (`--mcp-stdio`), and a lightweight stdio-to-HTTP bridge (`--mcp-bridge`) so AI clients attach to your open Pivxel GUI window without spawning duplicate windows. Claude can control frames, FPS, undo/redo, inspection, and PNG export directly.
 - **Animated GIF Export**: Looping GIFs of every frame with exact colors (no dithering or smearing for sprites up to 255 colors), transparency, and timing taken from the animation FPS.
+- **MP4 Export with Music**: Export the animation as a crisp 60 fps H.264 video with the timeline's audio, at sprite size or as a 1080x1920 Short, 1920x1080 or square video. Loop it 1x-8x or until the song ends, and pick the color behind transparent pixels. Needs [ffmpeg](https://ffmpeg.org) installed (`winget install ffmpeg`, `brew install ffmpeg` or your Linux package manager). Also `pivxel-cli export --mp4` and the `export_video` MCP tool.
 - **Cursor Export**: Turn any frame into a real Windows `.cur` mouse cursor with full alpha and a hotspot you choose. Pivxel's own tool cursors were drawn in Pivxel by Claude (`assets/cursors/cursors.pivxel`).
 - **Lossless Game-Dev Export**: Export single frames or multi-frame sprite sheets (configurable column count) as lossless `.png` files with `1x`, `2x`, `4x`, or `8x` nearest-neighbor scaling.
 - **AI That Can See Its Work**: The `preview` MCP tool returns an image of the canvas with a pixel grid and coordinate rulers, and `lint` flags stray pixels, doubled corners and near-duplicate colors. Shape, mirror, outline, color-ramp and text-map (`draw_map`) tools let an assistant draw whole sprites in a few calls. The frog above was drawn by Claude this way.
@@ -198,7 +199,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 79 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 80 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -230,6 +231,7 @@ Pivxel exposes 79 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `color_ramp` | `hex`, `steps`, `hue_shift`, `contrast`, `add_to_palette` | Hue-shifted shading ramp, dark to light. |
 | `shade` | `light` (`top-left`, `top`, ... `bottom-right`), `width` (1..8), `highlight`, `only`, `skip`, `add_to_palette` | Shades flat color areas from a light direction: a hue-shifted darker band on the far side and an optional highlight on the lit edge. Reuses close palette colors; skips very dark outline colors. One undo step. |
 | `export_gif` | `path` *(required)*, `scale` *(1..8)*, `tag` | Looping animated GIF of all frames or one tag (in its direction) with exact colors (up to 255) and 1-bit transparency; each frame keeps its own duration, else 1/FPS. |
+| `export_video` | `path` *(required)*, `shape` (`sprite`/`vertical`/`wide`/`square`), `scale` *(1..64)*, `tag`, `audio`, `loops`, `until_song_ends`, `background` | H.264 MP4 of all frames or one tag, with optional music. Needs ffmpeg. |
 | `set_tag` / `delete_tag` | `name`, `from`, `to`, `direction` (`forward`/`reverse`/`ping_pong`) | Name a frame range as one animation (`idle` = 0–3, `walk` = 4–9). Tags grow and move as frames are added or deleted, and are listed in `get_canvas_state`. |
 | `set_frame_duration` | `duration_ms` *(required, 0 = use FPS)*, `frame_index` or `tag` | Hold a frame longer or shorter than the FPS (an anticipation pose, a hit flash). Used by playback, GIFs and sprite-sheet JSON. |
 | `export_cur` | `path` *(required)*, `hotspot_x`, `hotspot_y`, `scale` *(1..8, default 2)*, `frame_index` | Windows `.cur` cursor (32-bit with alpha) from one frame; the hotspot is the pixel that clicks, and the scaled size must fit 256×256. |
