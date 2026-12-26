@@ -751,6 +751,7 @@ impl PivxelApp {
         }
         let ext = match self.export_modal.mode {
             crate::ui::ExportMode::Gif => "gif",
+            crate::ui::ExportMode::Video => "mp4",
             crate::ui::ExportMode::Cursor => "cur",
             crate::ui::ExportMode::Tilemap => "tmj",
             _ => "png",
@@ -762,7 +763,7 @@ impl PivxelApp {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| match self.export_modal.mode {
                 crate::ui::ExportMode::SpriteSheet => "spritesheet".into(),
-                crate::ui::ExportMode::Gif => "animation".into(),
+                crate::ui::ExportMode::Gif | crate::ui::ExportMode::Video => "animation".into(),
                 crate::ui::ExportMode::Cursor => "cursor".into(),
                 crate::ui::ExportMode::Tilemap => "level".into(),
                 _ => "sprite".into(),
@@ -1746,7 +1747,7 @@ impl PivxelApp {
                     &mut self.viewport,
                     &mut self.new_canvas_modal,
                 );
-                show_export_modal(&mut ui, &self.shared_state, &mut self.export_modal);
+                show_export_modal(&mut ui, &self.shared_state, &mut self.export_modal, self.audio.track.as_ref());
                 crate::ui::transform_modal::show_transform_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.transform_modal);
                 crate::ui::tag_modal::show_tag_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tag_modal);
                 crate::ui::replace_color_modal::show_replace_color_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.replace_color_modal);
@@ -1979,6 +1980,13 @@ impl PivxelApp {
             self.audio.sync(self.playback.playing, active_frame, frame_start_secs);
         }
 
+        if let Some(res) = self.export_modal.poll_video() {
+            if !self.export_modal.open {
+                self.set_notice(res.clone());
+            }
+            self.export_modal.status = Some(res);
+        }
+
         let (before_panels, after_panels) = self.render_ui_pass();
         if after_panels != before_panels {
             self.input.end_frame();
@@ -2104,7 +2112,12 @@ impl PivxelApp {
             return;
         }
 
-        let next_wake = self.render_ui_frame(phys.width, phys.height);
+        let mut next_wake = self.render_ui_frame(phys.width, phys.height);
+        if self.export_modal.video_task.is_some() {
+            // Keep checking on the background MP4 export.
+            let check = std::time::Duration::from_millis(100);
+            next_wake = Some(next_wake.map_or(check, |d| d.min(check)));
+        }
         self.apply_cursor(event_loop);
         if self.exit_requested {
             event_loop.exit();

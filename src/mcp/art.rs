@@ -225,6 +225,20 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required": ["path"] }
         }),
         json!({
+            "name": "export_video",
+            "description": "Export the animation (or one tag) as an H.264 MP4, with music if 'audio' is given. Pixels stay crisp and each frame keeps its own duration. Needs ffmpeg installed. Shapes: sprite (scaled sprite), vertical (1080x1920 Shorts/TikTok), wide (1920x1080), square (1080x1080).",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string", "description": "Output .mp4 path" },
+                "shape": { "type": "string", "enum": ["sprite", "vertical", "wide", "square"], "default": "sprite" },
+                "scale": { "type": "integer", "minimum": 1, "maximum": 64, "default": 16, "description": "Only for shape 'sprite'; the others pick the largest whole scale that fits" },
+                "tag": { "type": "string", "description": "Only this tag's animation" },
+                "audio": { "type": "string", "description": "Path to a .wav, .mp3, .ogg or .flac. With a tag, it starts where the tag starts on the timeline" },
+                "loops": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1 },
+                "until_song_ends": { "type": "boolean", "default": false, "description": "Loop until the audio ends instead of using 'loops'" },
+                "background": { "type": "string", "default": "#000000", "description": "Hex color behind transparent pixels" }
+            }, "required": ["path"] }
+        }),
+        json!({
             "name": "export_cur",
             "description": "Export a frame as a Windows .cur mouse cursor (32-bit with alpha). hotspot_x/hotspot_y is the pixel that clicks, in sprite pixels (0,0 = top-left, e.g. an arrow tip). Scaled size must stay within 256x256; 16x16 at scale 2 is the usual 32x32 cursor.",
             "inputSchema": { "type": "object", "properties": {
@@ -271,6 +285,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "load_palette" => load_palette(args, state),
         "save_palette" => save_palette(args, state),
         "export_gif" => export_gif(args, state),
+        "export_video" => export_video(args, state),
         "export_cur" => export_cur(args, state),
         "lint" => lint_tool(args, state),
         _ => return None,
@@ -950,6 +965,70 @@ fn export_gif(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResul
                 "colors": i.colors,
                 "exact_colors": i.exact_colors,
                 "first_frame_delay_ms": i.delay_cs as u32 * 10
+            }).to_string()),
+            false,
+        )),
+        Err(e) => Ok((tool_err(e), false)),
+    }
+}
+
+fn export_video(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    use crate::video::{prepare_video, VideoLength, VideoOptions, VideoShape};
+    let path = req_str(args, "path")?;
+    if path.trim().is_empty() {
+        return Ok((tool_err("Export path cannot be empty".into()), false));
+    }
+    let opt_u32 = |key: &str, default: u32| -> Result<u32, (i64, String)> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(_) => req_non_negative_u32(args, key),
+        }
+    };
+    let scale = opt_u32("scale", 16)?;
+    let loops = opt_u32("loops", 1)?;
+    if !(1..=1000).contains(&loops) {
+        return Ok((tool_err("Loops must be between 1 and 1000".into()), false));
+    }
+    let until_song_ends = args.get("until_song_ends").and_then(Value::as_bool).unwrap_or(false);
+    let tag = opt_str(args, "tag")?;
+    let shape = match VideoShape::parse(opt_str(args, "shape")?.unwrap_or("sprite")) {
+        Ok(s) => s,
+        Err(e) => return Ok((tool_err(e), false)),
+    };
+    let background = match crate::canvas::parse_hex_color(opt_str(args, "background")?.unwrap_or("#000000")) {
+        Ok(c) => c,
+        Err(e) => return Ok((tool_err(e), false)),
+    };
+    let track = match opt_str(args, "audio")?.map(|p| crate::audio::AudioTrack::load(Path::new(p))) {
+        None => None,
+        Some(Ok(t)) => Some(t),
+        Some(Err(e)) => return Ok((tool_err(e), false)),
+    };
+    let opts = VideoOptions {
+        shape,
+        scale,
+        length: if until_song_ends { VideoLength::Song } else { VideoLength::Loops(loops) },
+        background,
+    };
+    // Copy the frames out, then let go of the sprite while ffmpeg works.
+    let job = {
+        let g = lock(state)?;
+        crate::export::export_frames(&g.doc, tag).and_then(|(range, play)| {
+            let start_ms: u64 = (0..range.first().copied().unwrap_or(0))
+                .map(|f| g.doc.frame_duration_ms(f) as u64)
+                .sum();
+            let music = track.as_ref().map(|t| (t, start_ms as f64 / 1000.0));
+            prepare_video(&g.doc, &play, opts, music)
+        })
+    };
+    match job.and_then(|j| j.encode(Path::new(path))) {
+        Ok(i) => Ok((
+            tool_ok(json!({
+                "path": path,
+                "tag": tag,
+                "size": [i.width, i.height],
+                "seconds": i.duration_secs,
+                "has_audio": i.has_audio
             }).to_string()),
             false,
         )),

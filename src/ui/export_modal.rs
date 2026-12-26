@@ -1,10 +1,15 @@
 use std::path::PathBuf;
 
-use crate::canvas::{SharedStudioState, StackOptions};
+use crate::audio::AudioTrack;
+use crate::canvas::{RgbaColor, SharedStudioState, StackOptions};
 use crate::export::{
     export_cur_file, export_frame_png_file, export_gif_file, export_sprite_sheet_png_file,
     export_stack_turntable_gif_file, export_stack_turntable_sheet_file, gif_delay_cs,
     parse_hotspot, EXPORT_SCALE_PRESETS,
+};
+use crate::video::{
+    prepare_video, spawn_encode, video_layout, video_length_ms, VideoLength, VideoOptions,
+    VideoShape, VIDEO_SCALE_PRESETS,
 };
 
 use super::font::{measure_text, GLYPH_H};
@@ -12,10 +17,19 @@ use super::pixui::{PixUi, Rect, SimpleKey};
 use super::skin::IconKind;
 use super::{ExportModalState, ExportMode};
 
+/// Backgrounds the MP4 tab cycles through (MP4 has no transparency).
+const VIDEO_BACKGROUNDS: [(&str, RgbaColor); 4] = [
+    ("Black", RgbaColor::rgb(0, 0, 0)),
+    ("White", RgbaColor::rgb(255, 255, 255)),
+    ("Gray", RgbaColor::rgb(48, 48, 56)),
+    ("Green", RgbaColor::rgb(0, 255, 0)),
+];
+
 pub fn show_export_modal(
     ui: &mut PixUi<'_>,
     shared_state: &SharedStudioState,
     modal: &mut ExportModalState,
+    audio: Option<&AudioTrack>,
 ) {
     if !modal.open {
         return;
@@ -24,8 +38,12 @@ pub fn show_export_modal(
     ui.modal_blocking = false;
     ui.draw_dim_overlay();
 
-    let mw = 296;
-    let mh = if modal.mode == ExportMode::Stack { 192 } else { 166 };
+    let mw = 312;
+    let mh = match modal.mode {
+        ExportMode::Stack => 192,
+        ExportMode::Video => 204,
+        _ => 166,
+    };
     let mx = (ui.buf.width as i32 - mw) / 2;
     let my = (ui.buf.height as i32 - mh) / 2;
     let win = Rect::new(mx, my, mw, mh);
@@ -36,6 +54,7 @@ pub fn show_export_modal(
         title_r,
         match modal.mode {
             ExportMode::Gif => "EXPORT GIF",
+            ExportMode::Video => "EXPORT MP4",
             ExportMode::Cursor => "EXPORT CURSOR",
             ExportMode::Tilemap => "EXPORT TILEMAP",
             ExportMode::Stack => "EXPORT 2.5D STACK",
@@ -59,13 +78,14 @@ pub fn show_export_modal(
     let left = win.x + 8;
     let mut y = title_r.bottom() + 7;
 
-    let tab_w = (win.w - 16 - 15) / 6;
+    let tab_w = (win.w - 16 - 18) / 7;
     let stack_def = if modal.stack_as_gif { "turntable.gif" } else { "turntable.png" };
     let stack_ext = if modal.stack_as_gif { "gif" } else { "png" };
-    let tabs: [(ExportMode, &str, &str, &str, &str); 6] = [
+    let tabs: [(ExportMode, &str, &str, &str, &str); 7] = [
         (ExportMode::SingleFrame, "Frame", "Current frame as PNG", "sprite.png", "png"),
         (ExportMode::SpriteSheet, "Sheet", "All frames as a PNG sprite sheet", "spritesheet.png", "png"),
         (ExportMode::Gif, "GIF", "Animated GIF of all frames", "animation.gif", "gif"),
+        (ExportMode::Video, "MP4", "Video with the timeline's music", "animation.mp4", "mp4"),
         (ExportMode::Cursor, "Cursor", "Windows .cur mouse cursor", "cursor.cur", "cur"),
         (ExportMode::Tilemap, "Map", "Tileset PNG + Tiled .tmj map (Godot, Unity, MonoGame)", "level.tmj", "tmj"),
         (ExportMode::Stack, "Stack", "2.5D sprite stack turntable (layers = Z slices)", stack_def, stack_ext),
@@ -98,17 +118,30 @@ pub fn show_export_modal(
     ui.buf
         .draw_text(left, y + (15 - GLYPH_H) / 2, "Scale:", th.text);
     let mut sx = left + 42;
-    for preset in EXPORT_SCALE_PRESETS {
+    let is_video = modal.mode == ExportMode::Video;
+    let presets = if is_video { VIDEO_SCALE_PRESETS } else { EXPORT_SCALE_PRESETS };
+    // Fixed-size videos pick the largest whole scale that fits.
+    let auto_scale = is_video && modal.video_shape != VideoShape::Sprite;
+    for preset in presets {
         let lbl = format!("{}x", preset);
+        let current = if is_video { modal.video_scale } else { modal.scale };
         if ui.button(
             Rect::new(sx, y, 26, 15),
             &lbl,
             None,
-            modal.scale == preset,
-            true,
-            Some("Nearest-neighbor integer scale"),
+            !auto_scale && current == preset,
+            !auto_scale,
+            Some(if auto_scale {
+                "Picked for you at this shape"
+            } else {
+                "Nearest-neighbor integer scale"
+            }),
         ) {
-            modal.scale = preset;
+            if is_video {
+                modal.video_scale = preset;
+            } else {
+                modal.scale = preset;
+            }
         }
         sx += 29;
     }
@@ -141,6 +174,88 @@ pub fn show_export_modal(
 Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
         }
         y += 18;
+    } else if modal.mode == ExportMode::Video {
+        ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Shape:", th.text);
+        let mut bx = left + 42;
+        for (shape, label, tip) in [
+            (VideoShape::Sprite, "Sprite", "Just the sprite, scaled up"),
+            (VideoShape::Vertical, "Short", "1080x1920 for Shorts, TikTok and Reels"),
+            (VideoShape::Wide, "Wide", "1920x1080 for YouTube"),
+            (VideoShape::Square, "Square", "1080x1080"),
+        ] {
+            let bw = measure_text(label) + 10;
+            if ui.button(Rect::new(bx, y, bw, 15), label, None, modal.video_shape == shape, true, Some(tip)) {
+                modal.video_shape = shape;
+            }
+            bx += bw + 3;
+        }
+        y += 19;
+
+        let music = audio.filter(|_| modal.video_music);
+        if music.is_none() && modal.video_length == VideoLength::Song {
+            modal.video_length = VideoLength::Loops(1);
+        }
+        ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Play:", th.text);
+        let mut bx = left + 42;
+        for (length, label, tip) in [
+            (VideoLength::Loops(1), "1x", "Play the animation once"),
+            (VideoLength::Loops(2), "2x", "Play the animation twice"),
+            (VideoLength::Loops(4), "4x", "Play the animation 4 times"),
+            (VideoLength::Loops(8), "8x", "Play the animation 8 times"),
+            (VideoLength::Song, "Song", "Loop the animation until the music ends"),
+        ] {
+            let bw = measure_text(label) + 12;
+            let usable = length != VideoLength::Song || music.is_some();
+            if ui.button(Rect::new(bx, y, bw, 15), label, None, modal.video_length == length, usable, Some(tip)) {
+                modal.video_length = length;
+            }
+            bx += bw + 3;
+        }
+        y += 19;
+
+        let (bg_name, _) = VIDEO_BACKGROUNDS[modal.video_bg % VIDEO_BACKGROUNDS.len()];
+        ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Back:", th.text);
+        if ui.button(
+            Rect::new(left + 42, y, 46, 15),
+            bg_name,
+            None,
+            false,
+            true,
+            Some("Color behind transparent pixels (click to change)"),
+        ) {
+            modal.video_bg = (modal.video_bg + 1) % VIDEO_BACKGROUNDS.len();
+        }
+        let (music_lbl, music_tip) = match audio {
+            Some(t) if modal.video_music => ("Music: on", t.name.clone()),
+            Some(t) => ("Music: off", t.name.clone()),
+            None => ("No music", "Add some with Frame > Load Audio".to_string()),
+        };
+        if ui.button(
+            Rect::new(left + 92, y, 72, 15),
+            music_lbl,
+            None,
+            music.is_some(),
+            audio.is_some(),
+            Some(&music_tip),
+        ) {
+            modal.video_music = !modal.video_music;
+        }
+        y += 19;
+
+        let one_loop_ms: u64 = {
+            let g = shared_state.lock().expect("studio state lock");
+            (0..frame_count).map(|f| g.doc.frame_duration_ms(f) as u64).sum()
+        };
+        let size = video_layout(doc_w, doc_h, modal.video_shape, modal.video_scale);
+        let length = video_length_ms(one_loop_ms, modal.video_length, music.map(|t| t.duration_secs));
+        match (size, length) {
+            (Ok(l), Ok(ms)) => {
+                let s = format!("Out: {}x{}, {:.1}s", l.out_w, l.out_h, ms as f64 / 1000.0);
+                ui.buf.draw_text(left, y, &s, th.text_dim);
+            }
+            (Err(e), _) | (_, Err(e)) => ui.buf.draw_text(left, y, &e, th.status_warn),
+        }
+        y += 13;
     } else if modal.mode == ExportMode::Cursor {
         ui.buf
             .draw_text(left, y + (15 - GLYPH_H) / 2, "Hotspot x,y:", th.text);
@@ -353,12 +468,14 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
             ExportMode::SingleFrame => "sprite.png",
             ExportMode::SpriteSheet => "spritesheet.png",
             ExportMode::Gif => "animation.gif",
+            ExportMode::Video => "animation.mp4",
             ExportMode::Cursor => "cursor.cur",
             ExportMode::Tilemap => "level.tmj",
             ExportMode::Stack => if modal.stack_as_gif { "turntable.gif" } else { "turntable.png" },
         };
         let (filter_name, ext) = match modal.mode {
             ExportMode::Gif => ("GIF Animation", "gif"),
+            ExportMode::Video => ("MP4 Video", "mp4"),
             ExportMode::Cursor => ("Windows Cursor", "cur"),
             ExportMode::Tilemap => ("Tiled Map", "tmj"),
             ExportMode::Stack if modal.stack_as_gif => ("GIF Animation", "gif"),
@@ -378,15 +495,24 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
     if let Some(status) = &modal.status {
         let prev = ui.buf.clip_rect();
         ui.buf.set_clip(win.inset(6));
-        match status {
-            Ok(msg) => ui.buf.draw_text(left, y, msg, th.status_ok),
-            Err(err) => ui.buf.draw_text(left, y, err, th.status_err),
-        }
+        let (msg, color) = match status {
+            Ok(msg) => (msg, th.status_ok),
+            Err(err) => (err, th.status_err),
+        };
+        let first_line = msg.lines().next().unwrap_or("");
+        ui.buf.draw_text(left, y, first_line, color);
         ui.buf.set_clip(prev);
+        // Long messages get cut off, so hovering shows all of it.
+        let cut = first_line.len() < msg.len() || measure_text(first_line) > win.w - 16;
+        if cut && ui.hovered(Rect::new(left, y, win.w - 16, GLYPH_H + 2)) {
+            ui.set_tooltip(msg.clone());
+        }
     }
 
     // Enter exports (when no other input is mid-edit), so the dialog works from the keyboard.
-    let enter_export = ui.input.key_pressed(SimpleKey::Enter)
+    let encoding = modal.video_task.is_some();
+    let enter_export = !encoding
+        && ui.input.key_pressed(SimpleKey::Enter)
         && ui.focused_input.map_or(true, |f| f.starts_with("exp_"));
     let btn_y = win.bottom() - 22;
     let exp_w = measure_text("Export") + 22;
@@ -396,9 +522,9 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
         Rect::new(left, btn_y, exp_w, 16),
         "Export",
         Some(IconKind::Export),
-        true,
-        true,
-        Some("Export (Enter)"),
+        !encoding,
+        !encoding,
+        Some(if encoding { "Wait for the video to finish" } else { "Export (Enter)" }),
     ) || enter_export {
         let raw_path = modal.path_input.trim();
         if raw_path.is_empty() {
@@ -408,6 +534,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
             if path.extension().is_none() {
                 path.set_extension(match modal.mode {
                     ExportMode::Gif => "gif",
+                    ExportMode::Video => "mp4",
                     ExportMode::Cursor => "cur",
                     ExportMode::Tilemap => "tmj",
                     ExportMode::Stack if modal.stack_as_gif => "gif",
@@ -448,6 +575,19 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
                                 gif_warning = true;
                             }
                         }),
+                        ExportMode::Video => {
+                            let play: Vec<usize> = (0..guard.doc.frames.len()).collect();
+                            let opts = VideoOptions {
+                                shape: modal.video_shape,
+                                scale: modal.video_scale,
+                                length: modal.video_length,
+                                background: VIDEO_BACKGROUNDS[modal.video_bg % VIDEO_BACKGROUNDS.len()].1,
+                            };
+                            let music = audio.filter(|_| modal.video_music).map(|t| (t, 0.0));
+                            prepare_video(&guard.doc, &play, opts, music).map(|job| {
+                                modal.video_task = Some(spawn_encode(job, path.clone()));
+                            })
+                        }
                         ExportMode::Cursor => match parse_hotspot(&modal.hotspot_input) {
                             Some(hot) => export_cur_file(&guard.doc, guard.doc.active_frame, modal.scale, hot, &path),
                             None => Err("Hotspot must look like x,y (e.g. 0,0)".to_string()),
@@ -492,6 +632,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
                         }
                     };
                     modal.status = Some(match res {
+                        Ok(()) if modal.video_task.is_some() => Ok("Making the video...".to_string()),
                         Ok(()) if gif_warning => Ok(format!("Saved (>255 colors, reduced): {}", path.display())),
                         Ok(()) => Ok(format!("Saved: {}", path.display())),
                         Err(e) => Err(e),
@@ -521,6 +662,7 @@ fn swap_ext(path: &str, default: &str, ext: &str) -> String {
         || p == "sprite.png"
         || p == "spritesheet.png"
         || p == "animation.gif"
+        || p == "animation.mp4"
         || p == "cursor.cur"
         || p == "level.tmj"
         || p == "turntable.gif"

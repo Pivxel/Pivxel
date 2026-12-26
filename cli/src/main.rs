@@ -41,7 +41,7 @@ enum Cmd {
     },
     /// Show size, frames, timing, layers and tags
     Info { file: PathBuf },
-    /// Export a frame PNG, a sprite sheet and/or a GIF
+    /// Export a frame PNG, a sprite sheet, a GIF and/or an MP4
     Export {
         /// A .pivxel project or a .png
         file: PathBuf,
@@ -63,7 +63,28 @@ enum Cmd {
         /// Write an animated GIF
         #[arg(long)]
         gif: Option<PathBuf>,
-        /// Only this tag's frames (sheet and GIF)
+        /// Write an MP4 video (needs ffmpeg)
+        #[arg(long)]
+        mp4: Option<PathBuf>,
+        /// Music for --mp4 (.wav, .mp3, .ogg, .flac)
+        #[arg(long, requires = "mp4")]
+        audio: Option<PathBuf>,
+        /// Video shape: sprite, vertical (1080x1920), wide (1920x1080), square
+        #[arg(long, default_value = "sprite")]
+        shape: String,
+        /// Pixel scale for sprite-shaped videos (1..64)
+        #[arg(long, default_value_t = 16)]
+        mp4_scale: u32,
+        /// How many times the video plays the animation
+        #[arg(long, default_value_t = 1)]
+        loops: u32,
+        /// Loop the video until the music ends
+        #[arg(long, requires = "audio")]
+        until_song_ends: bool,
+        /// Color behind transparent pixels in the video
+        #[arg(long, default_value = "#000000")]
+        background: String,
+        /// Only this tag's frames (sheet, GIF and MP4)
         #[arg(long)]
         tag: Option<String>,
         /// Pixel scale (1..8)
@@ -212,6 +233,13 @@ fn run(cmd: Cmd) -> Result<(), String> {
             json,
             columns,
             gif,
+            mp4,
+            audio,
+            shape,
+            mp4_scale,
+            loops,
+            until_song_ends,
+            background,
             tag,
             scale,
             stack_sheet,
@@ -224,11 +252,12 @@ fn run(cmd: Cmd) -> Result<(), String> {
             if png.is_none()
                 && sheet.is_none()
                 && gif.is_none()
+                && mp4.is_none()
                 && stack_sheet.is_none()
                 && stack_gif.is_none()
             {
                 return Err(
-                    "Nothing to export: give --png, --sheet, --gif, --stack-sheet and/or --stack-gif"
+                    "Nothing to export: give --png, --sheet, --gif, --mp4, --stack-sheet and/or --stack-gif"
                         .into(),
                 );
             }
@@ -252,6 +281,38 @@ fn run(cmd: Cmd) -> Result<(), String> {
             if let Some(p) = gif {
                 let i = export_gif_frames_file(&doc, &play, scale, &p)?;
                 done(&p, &format!("{} frames, {} colors", i.frames, i.colors));
+            }
+            if let Some(p) = mp4 {
+                use pivxel::video::{prepare_video, VideoLength, VideoOptions, VideoShape};
+                let track = audio
+                    .as_deref()
+                    .map(pivxel::audio::AudioTrack::load)
+                    .transpose()?;
+                let start_ms: u64 = (0..sheet_frames.first().copied().unwrap_or(0))
+                    .map(|f| doc.frame_duration_ms(f) as u64)
+                    .sum();
+                let opts = VideoOptions {
+                    shape: VideoShape::parse(&shape)?,
+                    scale: mp4_scale,
+                    length: if until_song_ends {
+                        VideoLength::Song
+                    } else {
+                        VideoLength::Loops(loops)
+                    },
+                    background: pivxel::canvas::parse_hex_color(&background)?,
+                };
+                let music = track.as_ref().map(|t| (t, start_ms as f64 / 1000.0));
+                let i = prepare_video(&doc, &play, opts, music)?.encode(&p)?;
+                done(
+                    &p,
+                    &format!(
+                        "{}x{}, {:.1}s{}",
+                        i.width,
+                        i.height,
+                        i.duration_secs,
+                        if i.has_audio { ", with music" } else { "" }
+                    ),
+                );
             }
             let stack_opts = pivxel::canvas::StackOptions {
                 angle_deg: 0.0,

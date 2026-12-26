@@ -183,6 +183,8 @@ pub enum ExportMode {
     SingleFrame,
     SpriteSheet,
     Gif,
+    /// MP4 with the timeline's music (needs ffmpeg).
+    Video,
     Cursor,
     /// Tileset PNG + Tiled .tmj map.
     Tilemap,
@@ -209,6 +211,15 @@ pub struct ExportModalState {
     pub stack_rotsprite: bool,
     /// True = export spinning GIF; false = export PNG turntable sprite sheet.
     pub stack_as_gif: bool,
+    pub video_shape: crate::video::VideoShape,
+    /// Scale for sprite-shaped videos (bigger than the PNG/GIF presets).
+    pub video_scale: u32,
+    pub video_length: crate::video::VideoLength,
+    /// Index into the MP4 tab's background colors.
+    pub video_bg: usize,
+    pub video_music: bool,
+    /// Set while an MP4 is being encoded in the background.
+    pub video_task: Option<crate::video::VideoTask>,
     pub status: Option<Result<String, String>>,
 }
 
@@ -226,8 +237,23 @@ impl Default for ExportModalState {
             stack_shade: true,
             stack_rotsprite: true,
             stack_as_gif: true,
+            video_shape: crate::video::VideoShape::Sprite,
+            video_scale: 16,
+            video_length: crate::video::VideoLength::Loops(1),
+            video_bg: 0,
+            video_music: true,
+            video_task: None,
             status: None,
         }
+    }
+}
+
+impl ExportModalState {
+    /// The background MP4 export's result, once, when it finishes.
+    pub fn poll_video(&mut self) -> Option<Result<String, String>> {
+        let done = self.video_task.as_ref()?.lock().ok()?.take()?;
+        self.video_task = None;
+        Some(done)
     }
 }
 
