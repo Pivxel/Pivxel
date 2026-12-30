@@ -1253,8 +1253,8 @@ mod tests {
             Some(&cb),
         )
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 85);
-        for name in ["set_keyframe", "tween_frames", "set_camera", "apply_animation", "detect_beats"] {
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 86);
+        for name in ["set_keyframe", "tween_frames", "set_camera", "apply_animation", "detect_beats", "smart_recolor"] {
             assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name));
         }
     }

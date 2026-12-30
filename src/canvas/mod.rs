@@ -9,6 +9,7 @@ pub mod motion;
 pub mod lint;
 pub mod palette;
 pub mod reference;
+pub mod recolor;
 pub mod selection;
 pub mod slices;
 pub mod sprite_ops;

@@ -19,6 +19,7 @@ pub mod timeline_panel;
 pub mod toolbar;
 pub mod transform_modal;
 pub mod replace_color_modal;
+pub mod recolor;
 pub mod sheet_import_modal;
 pub mod pixel_snap_modal;
 pub mod stack_preview;

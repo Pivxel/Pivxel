@@ -69,6 +69,7 @@ struct UiConvergenceSnapshot {
     viewport_needs_fit: bool,
     playback_playing: bool,
     new_canvas_open: bool,
+    recolor_open: bool,
     motion_open: bool,
     commands_open: bool,
     swapped_panels: bool,
@@ -114,6 +115,7 @@ impl UiConvergenceSnapshot {
             viewport_needs_fit: app.viewport.needs_fit,
             playback_playing: app.playback.playing,
             new_canvas_open: app.new_canvas_modal.open,
+            recolor_open: app.recolor.open,
             motion_open: app.motion.open,
             commands_open: app.commands.open,
             swapped_panels: app.prefs.swapped_panels,
@@ -158,6 +160,7 @@ pub struct PivxelApp {
     motion: crate::ui::motion::Motion,
     pub transform_modal: crate::ui::transform_modal::TransformModalState,
     pub tag_modal: crate::ui::tag_modal::TagModalState,
+    recolor: crate::ui::recolor::Recolor,
     pub replace_color_modal: crate::ui::replace_color_modal::ReplaceColorModalState,
     pub pixel_snap_modal: PixelSnapModalState,
     pub stack_preview: StackPreviewState,
@@ -267,6 +270,7 @@ impl PivxelApp {
             motion: Default::default(),
             transform_modal: Default::default(),
             tag_modal: Default::default(),
+            recolor: Default::default(),
             replace_color_modal: Default::default(),
             pixel_snap_modal: Default::default(),
             stack_preview: Default::default(),
@@ -1050,6 +1054,13 @@ impl PivxelApp {
                 drop(g);
                 self.set_notice(result);
             }
+            SmartRecolor => {
+                self.tool_ctrl.abort_stroke();
+                self.playback.playing = false;
+                self.ui_state.focused_input = None;
+                let g = state.lock().unwrap();
+                self.recolor.begin(&g.doc, g.primary_color);
+            }
             ReplaceColor => {
                 let g = state.lock().expect("studio state lock");
                 let (from, to) = (g.primary_color, g.secondary_color);
@@ -1344,7 +1355,7 @@ impl PivxelApp {
                 return;
             }
         }
-        if self.ui_state.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.motion.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.color_adjust_modal.open || self.hotkeys_modal.open || self.whats_new.open {
+        if self.ui_state.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.motion.open || self.transform_modal.open || self.tag_modal.open || self.recolor.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.color_adjust_modal.open || self.hotkeys_modal.open || self.whats_new.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.ui_state.focused_input.is_some() {
                     self.ui_state.focused_input = None;
@@ -1360,6 +1371,7 @@ impl PivxelApp {
                     self.transform_modal.open = false;
                     self.tag_modal.open = false;
                     self.tag_modal.range_anchor = None;
+                    self.recolor.open = false;
                     self.replace_color_modal.open = false;
                     self.pixel_snap_modal.open = false;
                     self.sheet_import.open = false;
@@ -1585,6 +1597,7 @@ impl PivxelApp {
             || self.motion.open
             || self.transform_modal.open
             || self.tag_modal.open
+            || self.recolor.open
             || self.replace_color_modal.open
             || self.pixel_snap_modal.open
             || self.sheet_import.open
@@ -1791,6 +1804,9 @@ impl PivxelApp {
                 self.motion.show(&mut ui, &self.shared_state);
                 crate::ui::transform_modal::show_transform_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.transform_modal);
                 crate::ui::tag_modal::show_tag_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tag_modal);
+                if let Some(res) = self.recolor.show(&mut ui, &self.shared_state) {
+                    effect_notice = Some(res);
+                }
                 crate::ui::replace_color_modal::show_replace_color_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.replace_color_modal);
                 snapped_doc = crate::ui::pixel_snap_modal::show_pixel_snap_modal(&mut ui, &mut self.pixel_snap_modal);
                 if let Some(res) = show_outline_modal(&mut ui, &self.shared_state, &mut self.outline_modal) {

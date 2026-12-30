@@ -157,6 +157,15 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required": ["hex"] }
         }),
         json!({
+            "name": "smart_recolor",
+            "description": "Remap a midtone and related shades across every frame. Preserve alpha and shade order. Skip locked, text and tilemap layers.",
+            "inputSchema": { "type": "object", "properties": {
+                "from": hex, "to": hex,
+                "hue_range": { "type": "integer", "minimum": 0, "maximum": 180, "default": 30 },
+                "all_layers": { "type": "boolean", "default": false }
+            }, "required": ["from", "to"] }
+        }),
+        json!({
             "name": "replace_color",
             "description": "Swap every pixel of one color for another on the active layer (optionally every layer and/or every frame). Use for recolors and palette swaps.",
             "inputSchema": { "type": "object", "properties": {
@@ -278,6 +287,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "flip_layer" => flip_layer(args, state),
         "shift_layer" => shift_layer(args, state),
         "outline" => outline(args, state),
+        "smart_recolor" => smart_recolor(args, state),
         "replace_color" => replace_color(args, state),
         "color_ramp" => color_ramp(args, state),
         "shade" => shade(args, state),
@@ -729,6 +739,26 @@ fn outline(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
     let outside = opt_bool(args, "outside", true)?;
     let diagonal = opt_bool(args, "diagonal", false)?;
     edit(state, "outline", json!({}), |doc| Ok(draw::outline(doc, c, outside, diagonal)))
+}
+
+fn smart_recolor(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let from = match color(args, "from")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
+    let to = match color(args, "to")? { Ok(c) => c, Err(e) => return Ok((tool_err(e), false)) };
+    let width = if args.contains_key("hue_range") { req_non_negative_u32(args, "hue_range")? } else { 30 };
+    let all = opt_bool(args, "all_layers", false)?;
+    let mut g = lock(state)?;
+    let mut changed = 0;
+    let result = g.apply_doc_change(|d| {
+        changed = crate::canvas::recolor::Ramp::new(from, to, width, all)?.apply(d)?;
+        if changed == 0 { Err("No matching shades changed".into()) } else { Ok(()) }
+    });
+    match result {
+        Ok(()) => {
+            g.last_mcp_tool = Some("smart_recolor".into());
+            Ok((tool_ok(json!({"changed": changed, "frames": g.doc.frames.len()}).to_string()), true))
+        }
+        Err(e) => Ok((tool_err(e), false)),
+    }
 }
 
 fn replace_color(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {

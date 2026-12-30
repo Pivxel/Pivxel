@@ -56,6 +56,14 @@ The first frame is the original pose. X and Y are pixel offsets, positive right 
 
 **Frame > Load Audio** adds estimated attack markers to the waveform. These follow changes in loudness and can miss soft beats or mark offbeat sounds.
 
+### Smart Recolor
+
+Open **Sprite > Smart Recolor** and click a midtone in the original preview. Pick **Ice**, **Poison**, **Shadow**, **Gold** or type a target hex color. Adjust the hue range in degrees to include nearby colors. The strips illustrate the shade mapping. Use the arrows to inspect another frame without changing the active frame.
+
+**Apply** changes the active layer across every frame in one undo step. Toggle **All layers** to include other pixel layers, including hidden ones. Locked, tilemap and editable text layers are skipped. Alpha, pure black and pure white are preserved. Near-neutral colors form a separate family. Indexed projects gain the new swatches, and grayscale projects need conversion to RGBA first.
+
+**Export 4 variants** writes one PNG sprite sheet and JSON metadata file per preset into a new numbered subfolder. Each uses the original artwork and current source, range and layer choice. Export leaves the project untouched.
+
 ### KiwiUI controls
 
 - Press **Ctrl+K** to search enabled built-in commands. Use the arrows and Enter, or click a result. Press **Ctrl+1** through **Ctrl+9** inside search to bind the highlighted command. Repeat to clear it. Outside search the shortcut runs that command.
@@ -221,7 +229,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 85 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 86 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -249,6 +257,7 @@ Pivxel exposes 85 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `spray` | `points` *([[x, y], ...], required)*, `hex` *(required)*, `radius` *(1..64, default 4)*, `density` *(1..3, default 2)*, `seed` | Scatter random dots around a point or along a path. The same seed gives the same pattern. |
 | `mirror` / `flip_layer` / `shift_layer` | `axis`, `reverse`, `center` / `axis` / `dx`, `dy`, `wrap` | Symmetry, flips and moving layer content. |
 | `outline` | `hex`, `outside`, `diagonal` | 1px outline around every shape on the active layer. |
+| `smart_recolor` | `from`, `to`, optional `hue_range` (0–180 degrees, default 30), `all_layers` | Recolor the source shade family across all frames. |
 | `replace_color` | `from`, `to`, `all_frames`, `all_layers`, `tolerance` *(0..255)* | Color swap (recolors, palette swaps), exact or within a tolerance. |
 | `color_ramp` | `hex`, `steps`, `hue_shift`, `contrast`, `add_to_palette` | Hue-shifted shading ramp, dark to light. |
 | `shade` | `light` (`top-left`, `top`, ... `bottom-right`), `width` (1..8), `highlight`, `only`, `skip`, `add_to_palette` | Shades flat color areas from a light direction: a hue-shifted darker band on the far side and an optional highlight on the lit edge. Reuses close palette colors; skips very dark outline colors. One undo step. |
