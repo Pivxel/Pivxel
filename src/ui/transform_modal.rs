@@ -4,7 +4,7 @@
 use crate::canvas::{SharedStudioState, ToolController, Transform};
 
 use super::font::GLYPH_H;
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 #[derive(Clone, Debug)]
@@ -39,7 +39,7 @@ impl TransformModalState {
 }
 
 pub fn show_transform_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
     modal: &mut TransformModalState,

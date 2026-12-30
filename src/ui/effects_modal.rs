@@ -5,7 +5,7 @@ use crate::canvas::draw::{outline, remap_to_palette, shade, ShadeOptions};
 use crate::canvas::{parse_hex_color, ColorAdjust, RgbaColor, SharedStudioState};
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 // ---------------- Outline modal ----------------
@@ -49,7 +49,7 @@ impl OutlineModalState {
 
 /// Returns `Some(Ok(msg) | Err(msg))` when the user applies an outline.
 pub fn show_outline_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     st: &mut OutlineModalState,
 ) -> Option<Result<String, String>> {
@@ -220,7 +220,7 @@ impl ShadeModalState {
 
 /// Returns `Some(Ok(msg) | Err(msg))` when the user applies auto-shading.
 pub fn show_shade_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     st: &mut ShadeModalState,
 ) -> Option<Result<String, String>> {
@@ -406,7 +406,7 @@ impl RemapPaletteModalState {
 
 /// Returns `Some(Ok(msg) | Err(msg))` when the user remaps the sprite to the active palette.
 pub fn show_remap_palette_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     st: &mut RemapPaletteModalState,
 ) -> Option<Result<String, String>> {
@@ -573,7 +573,7 @@ impl ColorAdjustModalState {
 
 /// Returns `Some(Ok(msg) | Err(msg))` when the user applies color adjustments.
 pub fn show_color_adjust_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     st: &mut ColorAdjustModalState,
 ) -> Option<Result<String, String>> {
@@ -612,7 +612,7 @@ pub fn show_color_adjust_modal(
     let val_x = slider_x + slider_w + 6;
     let mut y = title_r.bottom() + 8;
 
-    let mut draw_signed_slider = |ui: &mut PixUi<'_>, id: &'static str, label: &str, val: &mut i32, min: i32, max: i32, suffix: &str| {
+    let mut draw_signed_slider = |ui: &mut KiwiUI<'_>, id: &'static str, label: &str, val: &mut i32, min: i32, max: i32, suffix: &str| {
         ui.buf.draw_text(left, y + (14 - GLYPH_H) / 2, label, th.text);
         let mut raw = (*val - min) as u32;
         let span = (max - min) as u32;

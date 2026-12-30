@@ -36,9 +36,31 @@ Pivxel gives Claude an actual pixel canvas instead:
 - **Cleanup like an artist:** `lint` finds stray pixels, doubled corners in outlines and near-duplicate colors.
 - **Game-ready output:** export lossless PNGs, sprite sheets, animated GIFs or Windows `.cur` cursors at 1×, 2×, 4× or 8×, ready for any engine, a devlog or further editing in other pixel tools.
 
-Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It uses your existing Claude app over MCP, so no API key is needed.
+Pivxel is written in Rust (`winit` + `wgpu`, with [KiwiUI](kiwiui/), the standalone pixel UI crate in this workspace). It uses your existing Claude app over MCP, so no API key is needed.
 
 ---
+
+## Motion in Pivxel 1.3
+
+![A small spaceship following a loop made with motion keys](ExampleAssets/motion.gif)
+
+Open [the editable example](ExampleAssets/motion.pvx) and press **Space**, or start with a single sprite on an unlocked, unlinked pixel layer.
+
+1. Open **Frame > Motion**. Choose **From** and **To** using the timeline's frame numbers, or Shift-click a range before opening the dialog.
+2. Try **Bounce** with To set to 12 and Y set to -4. Click **Bake motion** and press **Space**. Undo reverses the entire bake.
+3. For a custom path, choose **Tween**. Set To to an intermediate frame, enter offsets and click **Set key**. Repeat for each target. Reopen Motion and choose the full range, enter the final pose, then bake. Diamonds mark saved keys on the active layer. **Clear key** removes the marker and leaves pixels intact.
+
+The first frame is the original pose. X and Y are pixel offsets, positive right and down. Rotation is clockwise around the artwork center. Scale and alpha are percentages. Each target's easing uses elapsed time, including frame holds. Choose linear, ease in, ease out, ease in/out, bounce or elastic. A range can extend the timeline by up to 240 frames per edit, subject to a 16 megapixel allocation limit.
+
+**Baking replaces pixels.** Tween, Spin, Float, Bounce and Shake use the first frame's artwork for the active layer. Camera transforms each frame's existing artwork across all layers, including hidden layers, around the canvas center. It supports pan, zoom, rotation, opacity and shake. Pixels outside the canvas are clipped. Camera edits are baked, so undo before adjusting the same move. These operations require unlocked, unlinked pixel layers. Export normally to GIF, PNG sheets or MP4.
+
+**Frame > Load Audio** adds estimated attack markers to the waveform. These follow changes in loudness and can miss soft beats or mark offbeat sounds.
+
+### KiwiUI controls
+
+- Press **Ctrl+K** to search enabled built-in commands. Use the arrows and Enter, or click a result. Press **Ctrl+1** through **Ctrl+9** inside search to bind the highlighted command. Repeat to clear it. Outside search the shortcut runs that command.
+- Drag the Palette or Layers heading to the opposite column to swap sides.
+- **Help > Import Theme** loads a JSON file such as [the Kiwi theme](examples/kiwi-theme.json). Supported hex color overrides are `accent`, `text`, `text_dim`, `selection`, `workspace_bg`, `status_ok`, `status_warn` and `status_err`. **Help > Reset Theme Overrides** restores the base colors.
 
 ## Features
 
@@ -199,7 +221,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 80 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 85 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -233,6 +255,11 @@ Pivxel exposes 80 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `export_gif` | `path` *(required)*, `scale` *(1..8)*, `tag` | Looping animated GIF of all frames or one tag (in its direction) with exact colors (up to 255) and 1-bit transparency; each frame keeps its own duration, else 1/FPS. |
 | `export_video` | `path` *(required)*, `shape` (`sprite`/`vertical`/`wide`/`square`), `scale` *(1..64)*, `tag`, `audio`, `loops`, `until_song_ends`, `background` | H.264 MP4 of all frames or one tag, with optional music. Needs ffmpeg. |
 | `set_tag` / `delete_tag` | `name`, `from`, `to`, `direction` (`forward`/`reverse`/`ping_pong`) | Name a frame range as one animation (`idle` = 0–3, `walk` = 4–9). Tags grow and move as frames are added or deleted, and are listed in `get_canvas_state`. |
+| `set_keyframe` | `frame_index`, `x`, `y`, `angle`, `scale`, `opacity`, `easing`, `clear` | Store or clear an active-layer target. MCP frame numbers start at zero. |
+| `tween_frames` | `from`, `to`, optional target fields | Bake through saved keys. Easing values are linear, ease_in, ease_out, ease_in_out, bounce and elastic. |
+| `set_camera` | `from`, `to`, optional target fields and `shake` | Transform all pixel layers in place. |
+| `apply_animation` | `from`, `to`, `preset` | Bake float, bounce, spin or shake. Optional y, easing or shake controls depend on preset. |
+| `detect_beats` | `path` | Return estimated audio attacks in seconds. |
 | `set_frame_duration` | `duration_ms` *(required, 0 = use FPS)*, `frame_index` or `tag` | Hold a frame longer or shorter than the FPS (an anticipation pose, a hit flash). Used by playback, GIFs and sprite-sheet JSON. |
 | `export_cur` | `path` *(required)*, `hotspot_x`, `hotspot_y`, `scale` *(1..8, default 2)*, `frame_index` | Windows `.cur` cursor (32-bit with alpha) from one frame; the hotspot is the pixel that clicks, and the scaled size must fit 256×256. |
 | `lint` | `target`, `frame_index`, `check_palette`, `max_issues` | Finds stray pixels, specks, L-shaped double corners, semi-transparent pixels, near-duplicate and off-palette colors, with coordinates. |

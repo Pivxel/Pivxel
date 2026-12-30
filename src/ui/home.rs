@@ -6,7 +6,7 @@ use crate::canvas::RgbaColor;
 use crate::project::RecentFiles;
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 use super::McpStatus;
 
@@ -32,7 +32,7 @@ pub enum HomeAction {
     ForgetRecent(PathBuf),
 }
 
-fn tab(ui: &mut PixUi<'_>, r: Rect, label: &str, icon: Option<IconKind>, active: bool, closable: bool) -> (bool, bool) {
+fn tab(ui: &mut KiwiUI<'_>, r: Rect, label: &str, icon: Option<IconKind>, active: bool, closable: bool) -> (bool, bool) {
     let th = ui.theme();
     let hov = ui.hovered(r);
     let face = if active { th.panel_face } else if hov { th.panel_hi } else { th.panel_sh };
@@ -66,7 +66,7 @@ fn tab(ui: &mut PixUi<'_>, r: Rect, label: &str, icon: Option<IconKind>, active:
 }
 
 pub fn show_tab_bar(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     view: View,
     home_tab: bool,
@@ -101,13 +101,13 @@ pub struct HomeContext<'a> {
     pub message: Option<&'a Result<String, String>>,
 }
 
-fn big_text(ui: &mut PixUi<'_>, x: i32, y: i32, s: &str, scale: i32, c: RgbaColor) {
+fn big_text(ui: &mut KiwiUI<'_>, x: i32, y: i32, s: &str, scale: i32, c: RgbaColor) {
     super::font::draw_text_into(0, 0, s, c, |gx, gy, col| {
         ui.buf.fill_rect(Rect::new(x + gx * scale, y + gy * scale, scale, scale), col)
     });
 }
 
-fn link(ui: &mut PixUi<'_>, x: i32, y: i32, label: &str, icon: IconKind) -> bool {
+fn link(ui: &mut KiwiUI<'_>, x: i32, y: i32, label: &str, icon: IconKind) -> bool {
     let th = ui.theme();
     let r = Rect::new(x - 2, y - 2, measure_text(label) + 18, GLYPH_H + 5);
     let hov = ui.hovered(r);
@@ -119,7 +119,7 @@ fn link(ui: &mut PixUi<'_>, x: i32, y: i32, label: &str, icon: IconKind) -> bool
     hov && ui.input.left_pressed
 }
 
-fn titled_box(ui: &mut PixUi<'_>, r: Rect, title: &str) -> Rect {
+fn titled_box(ui: &mut KiwiUI<'_>, r: Rect, title: &str) -> Rect {
     let accent = ui.theme().accent;
     ui.draw_text_shadow(r.x + 1, r.y, title, accent);
     let body = Rect::new(r.x, r.y + GLYPH_H + 4, r.w, r.h - GLYPH_H - 4);
@@ -139,7 +139,7 @@ fn shorten(path: &Path, max_w: i32) -> String {
 }
 
 /// A clickable list row: bold name then dim detail. Right-click forgets it.
-fn path_row(ui: &mut PixUi<'_>, r: Rect, name: &str, detail: &str, exists: bool) -> (bool, bool) {
+fn path_row(ui: &mut KiwiUI<'_>, r: Rect, name: &str, detail: &str, exists: bool) -> (bool, bool) {
     let th = ui.theme();
     let hov = ui.hovered(r);
     if hov {
@@ -156,7 +156,7 @@ fn path_row(ui: &mut PixUi<'_>, r: Rect, name: &str, detail: &str, exists: bool)
     (hov && ui.input.left_pressed, hov && ui.input.right_pressed)
 }
 
-pub fn show_home(ui: &mut PixUi<'_>, rect: Rect, ctx: &HomeContext<'_>) -> Option<HomeAction> {
+pub fn show_home(ui: &mut KiwiUI<'_>, rect: Rect, ctx: &HomeContext<'_>) -> Option<HomeAction> {
     let th = ui.theme();
     ui.buf.fill_rect(rect, th.workspace_bg);
     let mut out = None;
@@ -279,7 +279,7 @@ pub fn show_home(ui: &mut PixUi<'_>, rect: Rect, ctx: &HomeContext<'_>) -> Optio
 }
 
 /// Pivxel's mark: a pixel "P" on a rounded tile, drawn so it needs no asset.
-fn draw_logo(ui: &mut PixUi<'_>, r: Rect) {
+fn draw_logo(ui: &mut KiwiUI<'_>, r: Rect) {
     let th = ui.theme();
     let tile = th.titlebar_bg;
     ui.buf.fill_rect(Rect::new(r.x + 2, r.y, r.w - 4, r.h), tile);

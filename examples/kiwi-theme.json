@@ -1,0 +1,8 @@
+{
+  "accent": "#CBF263",
+  "workspace_bg": "#162329",
+  "selection": "#95E7AC",
+  "status_ok": "#A8E091",
+  "status_warn": "#FFD380",
+  "status_err": "#FF9097"
+}

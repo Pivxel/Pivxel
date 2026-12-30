@@ -4,10 +4,14 @@ use std::borrow::Cow;
 
 use super::font::{measure_text, GLYPH_H};
 use crate::mods::ModMenuEntry;
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
+    Commands,
+    About,
+    ImportTheme,
+    ResetTheme,
     NewSprite,
     GenerateSprite,
     Open,
@@ -33,6 +37,7 @@ pub enum MenuAction {
     DeleteFrame,
     PlayPause,
     LoadAudio,
+    Motion,
     FitFramesToAudio,
     ClearAudio,
     ToggleGrid,
@@ -315,6 +320,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 Entry::Sep,
                 check("Play Animation", "Space", PlayPause, e, c.playing),
                 Entry::Sep,
+                item("Motion...", "", Motion, e),
                 item("Reverse Frames", "", ReverseFrames, e && c.many_frames),
                 Entry::Sep,
                 item("Load Audio...", "", LoadAudio, e),
@@ -350,6 +356,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
             ],
         ),
         ("Mods", mods_menu(e, mods)),
+        ("Help", vec![item("Command Palette...", "Ctrl+K", Commands, true), item("Import Theme...", "", ImportTheme, true), item("Reset Theme Overrides", "", ResetTheme, true), item("About Pivxel", "", About, true)]),
     ]
 }
 
@@ -358,7 +365,7 @@ const ITEM_H: i32 = 12;
 /// Draw the bar (and any open menu). Call after everything else so the
 /// drop-down sits on top; while a menu is open the rest of the UI should be
 /// drawn with `modal_blocking = true`.
-pub fn show_menu_bar(ui: &mut PixUi<'_>, rect: Rect, st: &mut MenuState, ctx: &MenuContext, mods: &[ModMenuEntry]) -> Option<MenuAction> {
+pub fn show_menu_bar(ui: &mut KiwiUI<'_>, rect: Rect, st: &mut MenuState, ctx: &MenuContext, mods: &[ModMenuEntry]) -> Option<MenuAction> {
     let th = ui.theme();
     let menus = menus(ctx, mods);
     ui.buf.fill_rect(rect, th.panel_face);
@@ -475,3 +482,6 @@ struct RgbaShadow;
 impl RgbaShadow {
     const COLOR: crate::canvas::RgbaColor = crate::canvas::RgbaColor::new(10, 8, 14, 150);
 }
+
+#[path = "commands.rs"]
+pub mod commands;

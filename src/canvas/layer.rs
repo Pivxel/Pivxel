@@ -60,6 +60,8 @@ pub struct Layer {
     /// When set, cels on the same layer sharing this ID stay pixel-synced across frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_group: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<super::motion::Key>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,7 +232,7 @@ impl Layer {
             tiles: None,
             text: None,
             group: None,
-            link_group: None,
+            motion: None, link_group: None,
         }
     }
 

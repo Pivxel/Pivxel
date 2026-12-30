@@ -4,23 +4,23 @@
 use crate::canvas::RgbaColor;
 
 use super::font::{draw_text_into, measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 const MASTHEAD: &str = "THE PIVXEL PRESS";
-const ISSUE: &str = "Issue No. 2";
-const VERSION: &str = "Version 1.2";
-const HEADLINE: &str = "MP4S WITH MUSIC";
-const SUBHEAD: &str = "Pivxel 1.2 exports video";
+const ISSUE: &str = "Issue No. 3";
+const VERSION: &str = "Version 1.3";
+const HEADLINE: &str = "SPRITES IN MOTION";
+const SUBHEAD: &str = "Frame > Motion   |   Powered by KiwiUI";
 /// One story per column: title, text.
 const STORIES: [(&str, &str); 2] = [
     (
-        "Made for Shorts",
-        "Export > MP4 turns your animation into a sharp 60 fps video, with the timeline's song. Pick Short, Wide, Square or just the sprite.",
+        "Tween a sprite",
+        "Choose a pixel layer. Set X and Y offsets, pick easing, then Bake motion. Press Space to play.",
     ),
     (
-        "Needs ffmpeg",
-        "Video export uses ffmpeg, a free program. If you don't have it, Pivxel tells you how to get it.",
+        "Find commands",
+        "Press Ctrl+K to search commands. Use Ctrl+1 to bind the highlighted command to that shortcut.",
     ),
 ];
 
@@ -53,14 +53,14 @@ fn wrap(text: &str, width: i32) -> Vec<String> {
     lines
 }
 
-fn centered(ui: &mut PixUi<'_>, area: Rect, y: i32, text: &str, scale: i32, color: RgbaColor) {
+fn centered(ui: &mut KiwiUI<'_>, area: Rect, y: i32, text: &str, scale: i32, color: RgbaColor) {
     let x = area.x + (area.w - measure_text(text) * scale) / 2;
     draw_text_into(0, 0, text, color, |px, py, c| {
         ui.buf.fill_rect(Rect::new(x + px * scale, y + py * scale, scale, scale), c);
     });
 }
 
-pub fn show_whats_new(ui: &mut PixUi<'_>, state: &mut WhatsNewState) {
+pub fn show_whats_new(ui: &mut KiwiUI<'_>, state: &mut WhatsNewState) {
     if !state.open {
         return;
     }

@@ -1,49 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct RgbaColor {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    pub a: u8,
-}
-
-impl RgbaColor {
-    pub const TRANSPARENT: Self = Self {
-        r: 0,
-        g: 0,
-        b: 0,
-        a: 0,
-    };
-    pub const BLACK: Self = Self {
-        r: 0,
-        g: 0,
-        b: 0,
-        a: 255,
-    };
-    pub const WHITE: Self = Self {
-        r: 255,
-        g: 255,
-        b: 255,
-        a: 255,
-    };
-
-    pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self { r, g, b, a }
-    }
-
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b, a: 255 }
-    }
-
-    pub fn to_hex(&self) -> String {
-        if self.a == 255 {
-            format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
-        } else {
-            format!("#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
-        }
-    }
-}
+pub use kiwiui::RgbaColor;
 
 pub fn parse_hex_color(input: &str) -> Result<RgbaColor, String> {
     let trimmed = input.trim();

@@ -5,7 +5,7 @@
 use crate::canvas::{AnimationTag, RgbaColor, SharedStudioState, TagDirection, ToolController};
 
 use super::font::GLYPH_H;
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 /// Colors tags cycle through in the timeline.
@@ -72,7 +72,7 @@ pub fn next_tag_name(tags: &[AnimationTag]) -> String {
 }
 
 pub fn show_tag_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
     modal: &mut TagModalState,
@@ -155,7 +155,7 @@ pub fn show_tag_modal(
     }
     let _ = y;
     let save = ui.button(Rect::new(win.right() - 8 - 60, by, 60, 15), "Save", None, false, true, Some("Save the tag (Enter)"));
-    if save || ui.input.key_pressed(super::pixui::SimpleKey::Enter) {
+    if save || ui.input.key_pressed(kiwiui::SimpleKey::Enter) {
         match save_tag(shared_state, tool_ctrl, modal) {
             Ok(()) => close(ui, modal),
             Err(e) => modal.status = Some(e),
@@ -163,7 +163,7 @@ pub fn show_tag_modal(
     }
 }
 
-fn close(ui: &mut PixUi<'_>, modal: &mut TagModalState) {
+fn close(ui: &mut KiwiUI<'_>, modal: &mut TagModalState) {
     if ui.focused_input.is_some_and(TagModalState::owns_input) {
         *ui.focused_input = None;
     }

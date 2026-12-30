@@ -6,7 +6,7 @@ use crate::canvas::{
 };
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 use super::{BackgroundChoice, CanvasViewportState, NewCanvasModalState};
 
@@ -73,7 +73,7 @@ impl NewCanvasModalState {
 }
 
 /// Big selectable tile with a little picture on top and a label underneath.
-fn tile<F: FnOnce(&mut PixUi<'_>, Rect)>(ui: &mut PixUi<'_>, r: Rect, label: &str, selected: bool, art: F) -> bool {
+fn tile<F: FnOnce(&mut KiwiUI<'_>, Rect)>(ui: &mut KiwiUI<'_>, r: Rect, label: &str, selected: bool, art: F) -> bool {
     let clicked = ui.button(r, "", None, selected, true, None);
     let art_r = Rect::new(r.x + (r.w - 12) / 2, r.y + 4, 12, 12);
     art(ui, art_r);
@@ -83,7 +83,7 @@ fn tile<F: FnOnce(&mut PixUi<'_>, Rect)>(ui: &mut PixUi<'_>, r: Rect, label: &st
     clicked
 }
 
-fn section(ui: &mut PixUi<'_>, x: i32, y: i32, w: i32, title: &str) {
+fn section(ui: &mut KiwiUI<'_>, x: i32, y: i32, w: i32, title: &str) {
     let th = ui.theme();
     ui.buf.draw_text(x, y, title, th.accent);
     let lx = x + measure_text(title) + 4;
@@ -92,7 +92,7 @@ fn section(ui: &mut PixUi<'_>, x: i32, y: i32, w: i32, title: &str) {
     }
 }
 
-fn checker(ui: &mut PixUi<'_>, r: Rect) {
+fn checker(ui: &mut KiwiUI<'_>, r: Rect) {
     for py in 0..r.h {
         for px in 0..r.w {
             let c = if (px / 3 + py / 3) % 2 == 0 { RgbaColor::rgb(200, 200, 206) } else { RgbaColor::rgb(140, 140, 150) };
@@ -215,7 +215,7 @@ pub fn new_sprite_layout(fb_w: i32, fb_h: i32, modal: &NewCanvasModalState) -> N
 }
 
 pub fn show_new_sprite_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
     viewport: &mut CanvasViewportState,

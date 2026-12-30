@@ -99,7 +99,6 @@ fn is_loopback_host(host: &str) -> bool {
 /// requests, and DNS rebinding — without breaking local MCP clients or bridges.
 fn check_request_security(
     headers: &HeaderMap,
-    _app: &HttpServerState,
     require_json: bool,
 ) -> Result<(), Response> {
     // 1. Block cross-origin browser requests (browsers always attach Origin).
@@ -226,7 +225,6 @@ struct HttpServerState {
     studio: SharedStudioState,
     repaint: RepaintCallback,
     port: u16,
-    auth_token: Arc<String>,
     sse_sessions: SseSessions,
     next_session_id: Arc<AtomicU64>,
 }
@@ -297,7 +295,6 @@ pub fn start_http_server(
         studio: state,
         repaint,
         port,
-        auth_token: Arc::new(auth_token.clone()),
         sse_sessions: Arc::new(Mutex::new(HashMap::new())),
         next_session_id: Arc::new(AtomicU64::new(1)),
     };
@@ -372,7 +369,7 @@ async fn post_mcp_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(resp) = check_request_security(&headers, &app, true) {
+    if let Err(resp) = check_request_security(&headers, true) {
         return resp;
     }
     let session_id = resolve_session_id(&headers, &app);
@@ -400,7 +397,7 @@ async fn post_mcp_handler(
 }
 
 async fn get_mcp_handler(State(app): State<HttpServerState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = check_request_security(&headers, &app, false) {
+    if let Err(resp) = check_request_security(&headers, false) {
         return resp;
     }
     let session_id = resolve_session_id(&headers, &app);
@@ -425,7 +422,7 @@ async fn get_mcp_handler(State(app): State<HttpServerState>, headers: HeaderMap)
 }
 
 async fn delete_mcp_handler(State(app): State<HttpServerState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = check_request_security(&headers, &app, false) {
+    if let Err(resp) = check_request_security(&headers, false) {
         return resp;
     }
     if let Some(sid) = headers
@@ -440,7 +437,7 @@ async fn delete_mcp_handler(State(app): State<HttpServerState>, headers: HeaderM
 }
 
 async fn get_sse_handler(State(app): State<HttpServerState>, headers: HeaderMap) -> Response {
-    if let Err(resp) = check_request_security(&headers, &app, false) {
+    if let Err(resp) = check_request_security(&headers, false) {
         return resp;
     }
     let session_id = app.allocate_session_id();
@@ -485,7 +482,7 @@ async fn post_message_handler(
     Query(query): Query<MessageQuery>,
     body: Bytes,
 ) -> Response {
-    if let Err(resp) = check_request_security(&headers, &app, true) {
+    if let Err(resp) = check_request_security(&headers, true) {
         return resp;
     }
     let parsed_or_err = serde_json::from_slice::<Value>(&body).map_err(|e| {

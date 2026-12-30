@@ -9,7 +9,7 @@ use crate::project;
 use crate::sheet_import::{build_document, count_frames, find_sheet_json, parse_pair, GridSpec, SheetImage, SheetLayout};
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 #[derive(Clone, Debug, Default)]
@@ -91,7 +91,7 @@ impl SheetImportModalState {
 }
 
 /// Draws the dialog; returns the new sprite and a message when Import is pressed.
-pub fn show_sheet_import_modal(ui: &mut PixUi<'_>, modal: &mut SheetImportModalState) -> Option<(CanvasDocument, String)> {
+pub fn show_sheet_import_modal(ui: &mut KiwiUI<'_>, modal: &mut SheetImportModalState) -> Option<(CanvasDocument, String)> {
     if !modal.open {
         return None;
     }

@@ -580,6 +580,7 @@ mod tests {
             samples: (0..4000).map(|i| i as f32).collect(), // 2 s stereo
             duration_secs: 2.0,
             peaks: vec![],
+            beats: vec![],
         };
         let c = clip_audio(&track, 0.5, 1000).unwrap();
         assert_eq!((c.samples.len(), c.samples[0]), (2000, 1000.0));

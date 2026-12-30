@@ -3,7 +3,7 @@
 use crate::prefs::{Checkerboard, GridStrength, OnionColors, Preferences, ThemeKind};
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 #[derive(Clone, Debug, Default)]
@@ -31,7 +31,7 @@ const ROW_H: i32 = 15;
 const ROW_STEP: i32 = 18;
 const LABEL_W: i32 = 82;
 
-fn section(ui: &mut PixUi<'_>, x: i32, y: i32, w: i32, title: &str) {
+fn section(ui: &mut KiwiUI<'_>, x: i32, y: i32, w: i32, title: &str) {
     let th = ui.theme();
     ui.buf.draw_text(x, y, title, th.accent);
     let lx = x + measure_text(title) + 4;
@@ -41,7 +41,7 @@ fn section(ui: &mut PixUi<'_>, x: i32, y: i32, w: i32, title: &str) {
 }
 
 /// A labelled row of mutually exclusive buttons. Returns the clicked index.
-fn choice_row(ui: &mut PixUi<'_>, x: i32, y: i32, label: &str, options: &[(&str, &str)], selected: usize) -> Option<usize> {
+fn choice_row(ui: &mut KiwiUI<'_>, x: i32, y: i32, label: &str, options: &[(&str, &str)], selected: usize) -> Option<usize> {
     let th = ui.theme();
     ui.buf.draw_text(x + 4, y + (ROW_H - GLYPH_H) / 2, label, th.text);
     let mut bx = x + LABEL_W;
@@ -69,7 +69,7 @@ fn setup_command(port: u16) -> String {
 }
 
 /// Draw the dialog. Returns the new preferences when the user presses Save.
-pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalState) -> Option<Preferences> {
+pub fn show_preferences_modal(ui: &mut KiwiUI<'_>, modal: &mut PreferencesModalState) -> Option<Preferences> {
     if !modal.open {
         return None;
     }

@@ -5,6 +5,7 @@ pub mod gradient;
 pub mod history;
 pub mod icon;
 pub mod layer;
+pub mod motion;
 pub mod lint;
 pub mod palette;
 pub mod reference;

@@ -13,7 +13,7 @@ use crate::video::{
 };
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 use super::{ExportModalState, ExportMode};
 
@@ -26,7 +26,7 @@ const VIDEO_BACKGROUNDS: [(&str, RgbaColor); 4] = [
 ];
 
 pub fn show_export_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     modal: &mut ExportModalState,
     audio: Option<&AudioTrack>,

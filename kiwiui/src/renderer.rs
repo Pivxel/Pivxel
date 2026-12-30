@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use winit::window::Window;
 
-use super::pixui::PixelBuffer;
+use crate::PixelBuffer;
 
 static HEADLESS_PRIMARY_INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
 static HEADLESS_FALLBACK_INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
@@ -62,12 +62,12 @@ impl WgpuBlitCore {
         fb_h: u32,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("pivxel-blit-shader"),
+            label: Some("kiwiui-blit-shader"),
             source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("pivxel-fb-bgl"),
+            label: Some("kiwiui-fb-bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -89,13 +89,13 @@ impl WgpuBlitCore {
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pivxel-blit-layout"),
+            label: Some("kiwiui-blit-layout"),
             bind_group_layouts: &[&bind_group_layout],
             push_constant_ranges: &[],
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("pivxel-blit-pipeline"),
+            label: Some("kiwiui-blit-pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -121,7 +121,7 @@ impl WgpuBlitCore {
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("pivxel-nearest-sampler"),
+            label: Some("kiwiui-nearest-sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             mipmap_filter: wgpu::FilterMode::Nearest,
@@ -193,16 +193,18 @@ impl WgpuBlitCore {
             .ok_or_else(|| "No suitable GPU/software adapter found".to_string())?;
 
         let (device, queue) = rt
-            .block_on(adapter.request_device(
-                &wgpu::DeviceDescriptor {
-                    label: Some("pivxel-headless-device"),
-                    required_features: wgpu::Features::empty(),
-                    required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                        .using_resolution(adapter.limits()),
-                    memory_hints: wgpu::MemoryHints::MemoryUsage,
-                },
-                None,
-            ))
+            .block_on(
+                adapter.request_device(
+                    &wgpu::DeviceDescriptor {
+                        label: Some("kiwiui-headless-device"),
+                        required_features: wgpu::Features::empty(),
+                        required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                            .using_resolution(adapter.limits()),
+                        memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    },
+                    None,
+                ),
+            )
             .map_err(|e| format!("Failed to request GPU device: {}", e))?;
 
         Ok(Self::from_device(
@@ -256,9 +258,13 @@ impl WgpuBlitCore {
         Ok(())
     }
 
-    fn encode_blit_pass(&self, encoder: &mut wgpu::CommandEncoder, target_view: &wgpu::TextureView) {
+    fn encode_blit_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("pivxel-blit-pass"),
+            label: Some("kiwiui-blit-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target_view,
                 resolve_target: None,
@@ -284,7 +290,7 @@ impl WgpuBlitCore {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("pivxel-blit-encoder"),
+                label: Some("kiwiui-blit-encoder"),
             });
         self.encode_blit_pass(&mut encoder, target_view);
         self.queue.submit(std::iter::once(encoder.finish()));
@@ -301,7 +307,7 @@ impl WgpuBlitCore {
         self.upload_fb(fb)?;
 
         let offscreen = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("pivxel-offscreen-target"),
+            label: Some("kiwiui-offscreen-target"),
             size: wgpu::Extent3d {
                 width: fb.width,
                 height: fb.height,
@@ -322,7 +328,7 @@ impl WgpuBlitCore {
         let buffer_size = (padded_bytes_per_row as u64) * (fb.height as u64);
 
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("pivxel-readback-staging"),
+            label: Some("kiwiui-readback-staging"),
             size: buffer_size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
@@ -331,7 +337,7 @@ impl WgpuBlitCore {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("pivxel-headless-blit-encoder"),
+                label: Some("kiwiui-headless-blit-encoder"),
             });
         self.encode_blit_pass(&mut encoder, &target_view);
         encoder.copy_texture_to_buffer(
@@ -428,16 +434,18 @@ impl WgpuBlitter {
             .ok_or_else(|| "No suitable GPU/software adapter found".to_string())?;
 
         let (device, queue) = rt
-            .block_on(adapter.request_device(
-                &wgpu::DeviceDescriptor {
-                    label: Some("pivxel-device"),
-                    required_features: wgpu::Features::empty(),
-                    required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                        .using_resolution(adapter.limits()),
-                    memory_hints: wgpu::MemoryHints::MemoryUsage,
-                },
-                None,
-            ))
+            .block_on(
+                adapter.request_device(
+                    &wgpu::DeviceDescriptor {
+                        label: Some("kiwiui-device"),
+                        required_features: wgpu::Features::empty(),
+                        required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                            .using_resolution(adapter.limits()),
+                        memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    },
+                    None,
+                ),
+            )
             .map_err(|e| format!("Failed to request GPU device: {}", e))?;
 
         let caps = surface.get_capabilities(&adapter);
@@ -551,7 +559,7 @@ fn create_fb_texture(
     format: wgpu::TextureFormat,
 ) -> (wgpu::Texture, wgpu::BindGroup) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("pivxel-fb-texture"),
+        label: Some("kiwiui-fb-texture"),
         size: wgpu::Extent3d {
             width: width.max(1),
             height: height.max(1),
@@ -566,7 +574,7 @@ fn create_fb_texture(
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("pivxel-fb-bg"),
+        label: Some("kiwiui-fb-bg"),
         layout,
         entries: &[
             wgpu::BindGroupEntry {

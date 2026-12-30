@@ -31,6 +31,8 @@ struct PvxLayerMeta {
     group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link_group: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motion: Option<crate::canvas::motion::Key>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +97,7 @@ pub fn encode_binary_project(doc: &CanvasDocument) -> Result<Vec<u8>, String> {
                         text: l.text.clone(),
                         group: l.group.clone(),
                         link_group: l.link_group,
+                        motion: l.motion,
                     })
                     .collect(),
             })
@@ -196,6 +199,7 @@ pub fn decode_binary_project(bytes: &[u8]) -> Result<CanvasDocument, String> {
                 text: lm.text,
                 group: lm.group,
                 link_group: lm.link_group,
+                motion: lm.motion,
             });
         }
         frames.push(Frame { layers, duration_ms: fm.duration_ms });

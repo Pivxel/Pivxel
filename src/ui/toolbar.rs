@@ -2,7 +2,7 @@ use crate::canvas::{
     parse_hex_color, RgbaColor, SharedStudioState, TextFont, ToolController, ToolKind,
 };
 
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 use super::{CanvasViewportState, ExportModalState, NewCanvasModalState};
 
@@ -17,7 +17,7 @@ fn parse_text_scale(value: &str) -> Option<u16> {
 
 /// Vertical tool strip down the left edge, grouped: paint, shapes, selection, text.
 pub fn show_tool_column(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     active_tool: &mut ToolKind,
     hotkeys: &crate::prefs::ToolHotkeys,
@@ -77,7 +77,7 @@ pub fn show_tool_column(
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_toolbar(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,

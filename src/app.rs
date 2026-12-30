@@ -32,7 +32,7 @@ use crate::ui::effects_modal::{
 use crate::ui::hotkeys_modal::{show_hotkeys_modal, HotkeysModalState};
 use crate::ui::layers_panel::show_layers_panel;
 use crate::ui::palette_panel::show_palette_panel;
-use crate::ui::pixui::{InputState, PixUi, PixelBuffer, Rect, SimpleKey, TextEditState};
+use kiwiui::{InputState, PixelBuffer, Rect, SimpleKey, UiState};
 use crate::ui::renderer::{PresentOutcome, WgpuBlitter};
 use crate::ui::skin::SkinAtlas;
 use crate::ui::status_bar::show_status_bar;
@@ -69,6 +69,9 @@ struct UiConvergenceSnapshot {
     viewport_needs_fit: bool,
     playback_playing: bool,
     new_canvas_open: bool,
+    motion_open: bool,
+    commands_open: bool,
+    swapped_panels: bool,
     whats_new_open: bool,
     new_canvas_preserve: bool,
     new_canvas_error: Option<String>,
@@ -111,6 +114,9 @@ impl UiConvergenceSnapshot {
             viewport_needs_fit: app.viewport.needs_fit,
             playback_playing: app.playback.playing,
             new_canvas_open: app.new_canvas_modal.open,
+            motion_open: app.motion.open,
+            commands_open: app.commands.open,
+            swapped_panels: app.prefs.swapped_panels,
             whats_new_open: app.whats_new.open,
             new_canvas_preserve: app.new_canvas_modal.preserve_existing,
             new_canvas_error: app.new_canvas_modal.error.clone(),
@@ -120,7 +126,7 @@ impl UiConvergenceSnapshot {
             export_path_input: app.export_modal.path_input.clone(),
             export_status: app.export_modal.status.clone(),
             layer_error: app.layer_error.clone(),
-            focused_input: app.focused_input,
+            focused_input: app.ui_state.focused_input,
             view: app.view,
             home_tab: app.home_tab,
             menu_open: app.menu.open,
@@ -147,6 +153,9 @@ pub struct PivxelApp {
     pub export_modal: ExportModalState,
     pub prefs_modal: crate::ui::preferences::PreferencesModalState,
     pub tilemap_modal: crate::ui::tilemap_ui::TilemapModalState,
+    commands: crate::ui::menu_bar::commands::Commands,
+    panel_drag: Option<bool>,
+    motion: crate::ui::motion::Motion,
     pub transform_modal: crate::ui::transform_modal::TransformModalState,
     pub tag_modal: crate::ui::tag_modal::TagModalState,
     pub replace_color_modal: crate::ui::replace_color_modal::ReplaceColorModalState,
@@ -174,13 +183,11 @@ pub struct PivxelApp {
     input: InputState,
     modifiers: ModifiersState,
     ui_scale: u32,
-    focused_input: Option<&'static str>,
-    active_slider: Option<&'static str>,
+    ui_state: UiState,
     palette_scroll: i32,
     layers_scroll: i32,
     timeline_scroll: i32,
     timeline_drag_frame: Option<usize>,
-    start_time: Instant,
 
     canvas_cache: CanvasCache,
     last_cursor_phys: Option<(f64, f64)>,
@@ -204,7 +211,6 @@ pub struct PivxelApp {
     notice: Option<Result<String, String>>,
     exit_requested: bool,
     window_title: String,
-    text_edit: TextEditState,
     new_was_open: bool,
     export_was_open: bool,
     prefs: crate::prefs::Preferences,
@@ -256,6 +262,9 @@ impl PivxelApp {
             export_modal: ExportModalState::default(),
             prefs_modal: Default::default(),
             tilemap_modal: Default::default(),
+            commands: Default::default(),
+            panel_drag: None,
+            motion: Default::default(),
             transform_modal: Default::default(),
             tag_modal: Default::default(),
             replace_color_modal: Default::default(),
@@ -282,13 +291,11 @@ impl PivxelApp {
             input: InputState::default(),
             modifiers: ModifiersState::empty(),
             ui_scale: 2,
-            focused_input: None,
-            active_slider: None,
+            ui_state: UiState::default(),
             palette_scroll: 0,
             layers_scroll: 0,
             timeline_scroll: 0,
             timeline_drag_frame: None,
-            start_time: Instant::now(),
             canvas_cache: CanvasCache::new(),
             last_cursor_phys: None,
             last_phys_size: (1200, 760),
@@ -309,7 +316,6 @@ impl PivxelApp {
             notice: None,
             exit_requested: false,
             window_title: String::new(),
-            text_edit: TextEditState::default(),
             new_was_open: false,
             export_was_open: false,
             prefs: crate::prefs::Preferences::default(),
@@ -459,7 +465,7 @@ impl PivxelApp {
 
     /// Push preference values into the parts of the app that use them.
     fn apply_prefs(&mut self) {
-        self.skin.set_theme(self.prefs.theme);
+        self.skin = crate::ui::menu_bar::commands::skin(&self.prefs);
         self.viewport.look = self.prefs.canvas_look();
         self.ui_scale = self.prefs.ui_scale;
         self.applied_scale = 0;
@@ -987,7 +993,7 @@ impl PivxelApp {
                 let g = state.lock().expect("studio state lock");
                 let (w, h) = g.selection.as_ref().map_or((g.doc.width, g.doc.height), |s| (s.w, s.h));
                 drop(g);
-                self.focused_input = None;
+                self.ui_state.focused_input = None;
                 self.transform_modal.open_for(w, h);
             }
             ToggleMirrorX | ToggleMirrorY => {
@@ -1017,7 +1023,7 @@ impl PivxelApp {
                 self.tool_ctrl.abort_stroke();
                 let result = state.lock().expect("studio state lock").apply_rasterize_text_layer();
                 self.active_tool = ToolKind::Pencil;
-                self.focused_input = None;
+                self.ui_state.focused_input = None;
                 self.canvas_cache.clear_interaction();
                 self.set_notice(result.map(|_| "Converted text layer to pixels".to_string()));
             }
@@ -1048,7 +1054,7 @@ impl PivxelApp {
                 let g = state.lock().expect("studio state lock");
                 let (from, to) = (g.primary_color, g.secondary_color);
                 drop(g);
-                self.focused_input = None;
+                self.ui_state.focused_input = None;
                 self.replace_color_modal.open_with(from, to);
             }
             ImportSpriteSheet => {
@@ -1056,7 +1062,7 @@ impl PivxelApp {
                     return;
                 }
                 if let Some(p) = rfd::FileDialog::new().add_filter("PNG sprite sheet", &["png"]).pick_file() {
-                    self.focused_input = None;
+                    self.ui_state.focused_input = None;
                     if let Err(e) = self.sheet_import.open_path(&p) {
                         self.set_notice(Err(e));
                     }
@@ -1067,7 +1073,7 @@ impl PivxelApp {
                     return;
                 }
                 if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() {
-                    self.focused_input = None;
+                    self.ui_state.focused_input = None;
                     if let Err(e) = self.pixel_snap_modal.open_path(&p) {
                         self.set_notice(Err(e));
                     }
@@ -1128,6 +1134,31 @@ impl PivxelApp {
                     self.set_notice(res);
                 }
             }
+            Commands | About => {
+                self.menu.open = None;
+                self.ui_state.focused_input = None;
+                self.commands.begin(action == About);
+            }
+            ImportTheme | ResetTheme => {
+                if action == ResetTheme {
+                    self.prefs.theme_colors.clear();
+                } else {
+                    let Some(path) = rfd::FileDialog::new().add_filter("Theme", &["json"]).pick_file() else { return };
+                    match crate::ui::menu_bar::commands::custom_theme(&path) {
+                        Ok(colors) => self.prefs.theme_colors = colors,
+                        Err(e) => { self.set_notice(Err(e)); return; }
+                    }
+                }
+                self.skin = crate::ui::menu_bar::commands::skin(&self.prefs);
+                if self.persist_prefs { self.prefs.save(); }
+                self.set_notice(Ok("Theme updated".into()));
+            }
+            Motion => {
+                self.tool_ctrl.abort_stroke();
+                self.playback.playing = false;
+                self.ui_state.focused_input = None;
+                self.motion.begin(&state.lock().unwrap().doc, self.tag_modal.range_anchor);
+            }
             FitFramesToAudio => {
                 if let Some(track) = &self.audio.track {
                     const MAX_FIT_FRAMES: usize = 1000;
@@ -1160,7 +1191,7 @@ impl PivxelApp {
                                     tiles: l.tiles.as_ref().map(|t| crate::canvas::tilemap::TileGrid::new(t.cols, t.rows)),
                                     text: None,
                                     group: l.group.clone(),
-                                    link_group: None,
+                                    motion: None, link_group: None,
                                 })
                                 .collect();
                             for _ in cur..target {
@@ -1203,7 +1234,7 @@ impl PivxelApp {
 
     fn finish_text_edit(&mut self) {
         if self.text_tool.finish(&self.shared_state) {
-            self.focused_input = None;
+            self.ui_state.focused_input = None;
         }
     }
 
@@ -1288,6 +1319,7 @@ impl PivxelApp {
     }
 
     fn handle_shortcuts(&mut self) {
+        if self.commands.open { return; }
         if let Some((frame, layer)) = self.text_tool.target() {
             let selection_changed = {
                 let g = self.shared_state.lock().expect("studio state lock");
@@ -1307,15 +1339,15 @@ impl PivxelApp {
             } else {
                 self.text_tool.handle_keyboard(&self.shared_state, &self.input);
                 if self.input.key_pressed(SimpleKey::Escape) {
-                    self.focused_input = None;
+                    self.ui_state.focused_input = None;
                 }
                 return;
             }
         }
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.color_adjust_modal.open || self.hotkeys_modal.open || self.whats_new.open {
+        if self.ui_state.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.motion.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.color_adjust_modal.open || self.hotkeys_modal.open || self.whats_new.open {
             if self.input.key_pressed(SimpleKey::Escape) {
-                if self.focused_input.is_some() {
-                    self.focused_input = None;
+                if self.ui_state.focused_input.is_some() {
+                    self.ui_state.focused_input = None;
                 } else if self.hotkeys_modal.open && self.hotkeys_modal.listening.is_some() {
                     // Let hotkeys modal consume Esc to cancel key capture without closing.
                 } else {
@@ -1324,6 +1356,7 @@ impl PivxelApp {
                     self.prefs_modal.open = false;
                     self.tile_dialogs.close_all();
                     self.tilemap_modal.open = false;
+                    self.motion.open = false;
                     self.transform_modal.open = false;
                     self.tag_modal.open = false;
                     self.tag_modal.range_anchor = None;
@@ -1348,6 +1381,17 @@ impl PivxelApp {
         for k in keys {
             if let SimpleKey::Char(c) = k {
                 let lower = c.to_ascii_lowercase();
+                if cmd && !shift && !self.input.alt {
+                    if lower == 'k' { self.perform_menu(MenuAction::Commands); return; }
+                    if let '1'..='9' = lower {
+                        let slot = (lower as u8 - b'1') as usize;
+                        if let Some(a) = crate::ui::menu_bar::commands::shortcut(&self.menu_context(), &self.prefs, slot) {
+                            self.menu.open = None;
+                            self.perform_menu(a);
+                            return;
+                        }
+                    }
+                }
                 // Mod shortcuts (always Ctrl or Alt; Pivxel's own are never given to mods).
                 if cmd || self.input.alt {
                     if let Some(i) = self.mods.command_for_shortcut(cmd, shift, self.input.alt, lower) {
@@ -1521,13 +1565,16 @@ impl PivxelApp {
             color_h = 0;
         }
         let tools_rect = Rect::new(0, mid_y, TOOLS_W, mid_h);
-        let palette_rect = Rect::new(TOOLS_W, mid_y, LEFT_W, mid_h - color_h);
-        let color_rect = Rect::new(TOOLS_W, mid_y + mid_h - color_h, LEFT_W, color_h);
-        let layers_rect = Rect::new(w - RIGHT_W, mid_y, RIGHT_W, mid_h);
-        let canvas_rect = Rect::new(CANVAS_X, mid_y, (w - CANVAS_X - RIGHT_W).max(16), mid_h);
+        let (palette_x, layer_x, canvas_x) = if self.prefs.swapped_panels {
+            (w - LEFT_W, TOOLS_W, TOOLS_W + RIGHT_W)
+        } else { (TOOLS_W, w - RIGHT_W, CANVAS_X) };
+        let palette_rect = Rect::new(palette_x, mid_y, LEFT_W, mid_h - color_h);
+        let color_rect = Rect::new(palette_x, mid_y + mid_h - color_h, LEFT_W, color_h);
+        let layers_rect = Rect::new(layer_x, mid_y, RIGHT_W, mid_h);
+        let canvas_rect = Rect::new(canvas_x, mid_y, (w - CANVAS_X - RIGHT_W).max(16), mid_h);
         let home_rect = Rect::new(0, TOOLBAR_Y, w, h - TOOLBAR_Y);
 
-        let modal_open = self.new_canvas_modal.open
+        let modal_open = self.commands.open || self.new_canvas_modal.open
             || self.generate_sprite_modal.open
             || self.gpu_setup_modal.open
             || self.turbo2_download_modal.open
@@ -1535,6 +1582,7 @@ impl PivxelApp {
             || self.prefs_modal.open
             || self.tile_dialogs.any_open()
             || self.tilemap_modal.open
+            || self.motion.open
             || self.transform_modal.open
             || self.tag_modal.open
             || self.replace_color_modal.open
@@ -1549,8 +1597,8 @@ impl PivxelApp {
         if modal_open {
             self.menu.open = None;
         }
-        self.text_edit.order.clear();
-        let blocked = modal_open || self.menu.is_open();
+        self.ui_state.text.order.clear();
+        let blocked = modal_open || self.menu.is_open() || self.panel_drag.is_some();
         let editor = self.view == View::Editor;
         let stack_blocks = editor
             && (self
@@ -1565,17 +1613,8 @@ impl PivxelApp {
 
         // 1. Canvas viewport
         if editor {
-            let mut ui = PixUi {
-                buf: &mut self.fb,
-                skin: &self.skin,
-                input: &self.input,
-                focused_input: &mut self.focused_input,
-                active_slider: &mut self.active_slider,
-                tooltip: None,
-                modal_blocking: blocked || stack_blocks,
-                start_time: self.start_time,
-                text: &mut self.text_edit,
-            };
+            let mut ui = self.ui_state.frame(&mut self.fb, &self.skin, &self.input);
+            ui.modal_blocking = blocked || stack_blocks;
 
             let canvas_out = show_canvas_view(
                 &mut ui,
@@ -1632,17 +1671,8 @@ impl PivxelApp {
 
         // 2. Chrome, panels / home, modals, menu, tooltip
         {
-            let mut ui = PixUi {
-                buf: &mut self.fb,
-                skin: &self.skin,
-                input: &self.input,
-                focused_input: &mut self.focused_input,
-                active_slider: &mut self.active_slider,
-                tooltip: None,
-                modal_blocking: blocked,
-                start_time: self.start_time,
-                text: &mut self.text_edit,
-            };
+            let mut ui = self.ui_state.frame(&mut self.fb, &self.skin, &self.input);
+            ui.modal_blocking = blocked;
 
             if editor {
                 crate::ui::toolbar::show_tool_column(
@@ -1660,6 +1690,13 @@ impl PivxelApp {
                 } else {
                     0
                 };
+                for (palette, r, offset) in [(true, palette_rect, 0), (false, layers_rect, tiles_h)] {
+                    let header = Rect::new(r.x, r.y + offset, r.w, 16);
+                    if ui.hovered(header) {
+                        ui.set_tooltip("Drag to opposite side to swap panels");
+                        if ui.input.left_pressed { self.panel_drag = Some(palette); }
+                    }
+                }
                 if tiles_h > 0 {
                     crate::ui::tilemap_ui::show_tileset_panel(
                         &mut ui,
@@ -1748,6 +1785,10 @@ impl PivxelApp {
                     &mut self.new_canvas_modal,
                 );
                 show_export_modal(&mut ui, &self.shared_state, &mut self.export_modal, self.audio.track.as_ref());
+                if self.commands.open {
+                    menu_action = self.commands.show(&mut ui, &menu_ctx, &mut self.prefs, self.persist_prefs);
+                }
+                self.motion.show(&mut ui, &self.shared_state);
                 crate::ui::transform_modal::show_transform_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.transform_modal);
                 crate::ui::tag_modal::show_tag_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tag_modal);
                 crate::ui::replace_color_modal::show_replace_color_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.replace_color_modal);
@@ -1784,6 +1825,20 @@ impl PivxelApp {
                 menu_action = show_menu_bar(&mut ui, menu_rect, &mut self.menu, &menu_ctx, &self.mod_menu);
             }
 
+            if let Some(palette) = self.panel_drag {
+                let dst = if palette { layers_rect } else { Rect::new(palette_x, mid_y, LEFT_W, mid_h) };
+                let over = dst.contains(ui.input.mouse_x, ui.input.mouse_y);
+                let th = ui.theme();
+                ui.buf.fill_rect(Rect::new(dst.x, dst.y, dst.w, 16), th.btn_active_face);
+                ui.buf.draw_text(dst.x + 6, dst.y + 5, "Drop to swap", th.text);
+                if ui.input.left_released || !ui.input.left_down {
+                    self.panel_drag = None;
+                    if over && ui.input.left_released {
+                        self.prefs.swapped_panels = !self.prefs.swapped_panels;
+                        if self.persist_prefs { self.prefs.save(); }
+                    }
+                }
+            }
             ui.draw_tooltip();
         }
 
@@ -1892,50 +1947,50 @@ impl PivxelApp {
         }
 
         if !self.new_canvas_modal.open
-            && matches!(self.focused_input, Some("nc_width" | "nc_height" | "nc_bg"))
+            && matches!(self.ui_state.focused_input, Some("nc_width" | "nc_height" | "nc_bg"))
         {
-            self.focused_input = None;
+            self.ui_state.focused_input = None;
         }
-        if !self.export_modal.open && matches!(self.focused_input, Some("exp_cols" | "exp_path")) {
-            self.focused_input = None;
+        if !self.export_modal.open && matches!(self.ui_state.focused_input, Some("exp_cols" | "exp_path")) {
+            self.ui_state.focused_input = None;
         }
-        if !self.transform_modal.open && matches!(self.focused_input, Some("tf_angle" | "tf_w" | "tf_h")) {
-            self.focused_input = None;
+        if !self.transform_modal.open && matches!(self.ui_state.focused_input, Some("tf_angle" | "tf_w" | "tf_h")) {
+            self.ui_state.focused_input = None;
         }
-        if !self.tag_modal.open && self.focused_input.is_some_and(crate::ui::tag_modal::TagModalState::owns_input) {
-            self.focused_input = None;
+        if !self.tag_modal.open && self.ui_state.focused_input.is_some_and(crate::ui::tag_modal::TagModalState::owns_input) {
+            self.ui_state.focused_input = None;
         }
-        if !self.prefs_modal.open && self.focused_input == Some("pref_port") {
-            self.focused_input = None;
+        if !self.prefs_modal.open && self.ui_state.focused_input == Some("pref_port") {
+            self.ui_state.focused_input = None;
         }
-        if !self.replace_color_modal.open && self.focused_input.is_some_and(crate::ui::replace_color_modal::ReplaceColorModalState::owns_input) {
-            self.focused_input = None;
+        if !self.replace_color_modal.open && self.ui_state.focused_input.is_some_and(crate::ui::replace_color_modal::ReplaceColorModalState::owns_input) {
+            self.ui_state.focused_input = None;
         }
-        if !self.pixel_snap_modal.open && self.focused_input.is_some_and(crate::ui::pixel_snap_modal::PixelSnapModalState::owns_input) {
-            self.focused_input = None;
+        if !self.pixel_snap_modal.open && self.ui_state.focused_input.is_some_and(crate::ui::pixel_snap_modal::PixelSnapModalState::owns_input) {
+            self.ui_state.focused_input = None;
         }
-        if !self.sheet_import.open && self.focused_input.is_some_and(crate::ui::sheet_import_modal::SheetImportModalState::owns_input) {
-            self.focused_input = None;
+        if !self.sheet_import.open && self.ui_state.focused_input.is_some_and(crate::ui::sheet_import_modal::SheetImportModalState::owns_input) {
+            self.ui_state.focused_input = None;
         }
         if self.export_modal.mode != ExportMode::SpriteSheet
-            && self.focused_input == Some("exp_cols")
+            && self.ui_state.focused_input == Some("exp_cols")
         {
-            self.focused_input = None;
+            self.ui_state.focused_input = None;
         }
 
         // Keyboard focus: Tab moves between inputs; dialogs focus their first field.
-        if self.focused_input.is_none() && self.input.key_pressed(SimpleKey::Tab) && modal_open {
-            self.text_edit.tab_request = Some(("", self.input.shift));
+        if self.ui_state.focused_input.is_none() && self.input.key_pressed(SimpleKey::Tab) && modal_open {
+            self.ui_state.text.tab_request = Some(("", self.input.shift));
         }
-        self.text_edit.resolve_tab(&mut self.focused_input);
+        self.ui_state.text.resolve_tab(&mut self.ui_state.focused_input);
         if self.new_canvas_modal.open && !self.new_was_open {
             if !self.new_canvas_modal.preserve_existing {
                 let s = self.prefs.new_sprite_size.to_string();
                 self.new_canvas_modal.width_input = s.clone();
                 self.new_canvas_modal.height_input = s;
             }
-            self.focused_input = Some("nc_width");
-            self.text_edit.last_focus = None;
+            self.ui_state.focused_input = Some("nc_width");
+            self.ui_state.text.last_focus = None;
         }
         if self.export_modal.open && !self.export_was_open {
             self.prepare_export_path();
@@ -2030,7 +2085,7 @@ impl PivxelApp {
         }
         if let Some(wait) = soonest {
             Some(wait)
-        } else if self.focused_input.is_some() {
+        } else if self.ui_state.focused_input.is_some() {
             Some(Duration::from_millis(250))
         } else if self.view == View::Editor
             && self.shared_state.lock().expect("studio state lock").doc.tileset.as_ref().is_some_and(|t| !t.anims.is_empty())
@@ -2045,6 +2100,7 @@ impl PivxelApp {
     }
 
     fn handle_focus_lost(&mut self) {
+        self.panel_drag = None;
         self.finish_text_edit();
         if self.tool_ctrl.is_stroke_active() {
             let mut guard = self.shared_state.lock().expect("studio state lock");
@@ -2066,8 +2122,8 @@ impl PivxelApp {
         self.input.space_pressed = false;
         self.input.space_released = false;
         self.space_used_for_pan = false;
-        self.active_slider = None;
-        self.focused_input = None;
+        self.ui_state.active_slider = None;
+        self.ui_state.focused_input = None;
     }
 
     fn handle_cursor_moved(&mut self, pos_x: f64, pos_y: f64) {
@@ -2286,7 +2342,7 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
 
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
         if matches!(cause, StartCause::ResumeTimeReached { .. })
-            && (self.playback.playing || self.focused_input.is_some() || self.has_selection())
+            && (self.playback.playing || self.ui_state.focused_input.is_some() || self.has_selection())
         {
             self.request_redraw();
         }
@@ -2369,7 +2425,7 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
                             self.input.space_released = true;
                         }
                         self.input.space_down = pressed;
-                        if pressed && self.focused_input.is_some() {
+                        if pressed && self.ui_state.focused_input.is_some() {
                             self.input.typed_chars.push(' ');
                         }
                     }
@@ -2457,6 +2513,58 @@ mod tests {
     }
 
     #[test]
+    fn commands_search_bind_and_bake_motion() {
+        let mut app = make_test_app();
+        app.shared_state.lock().unwrap().doc.set_pixel(8, 8, RgbaColor::WHITE);
+        app.render_ui_frame(1200, 760);
+        app.input.ctrl = true;
+        app.input.keys_pressed.push(SimpleKey::Char('k'));
+        app.render_ui_frame(1200, 760);
+        assert!(app.commands.open);
+        app.input.ctrl = false;
+        app.input.typed_chars.extend("motion".chars());
+        app.render_ui_frame(1200, 760);
+        app.input.ctrl = true;
+        app.input.keys_pressed.push(SimpleKey::Char('1'));
+        app.render_ui_frame(1200, 760);
+        assert_eq!(app.prefs.quick_commands[0], "Frame / Motion...");
+        app.input.ctrl = false;
+        app.input.keys_pressed.push(SimpleKey::Enter);
+        app.render_ui_frame(1200, 760);
+        assert!(app.motion.open);
+        assert!(!app.commands.open);
+        let x = (app.fb.width as i32 - 312) / 2 + 8;
+        let y = (app.fb.height as i32 - 212) / 2;
+        for (dx, dy) in [(175, 30), (240, 192)] {
+            app.input.mouse_x = x + dx;
+            app.input.mouse_y = y + dy;
+            app.input.left_pressed = true;
+            app.input.left_released = true;
+            app.render_ui_frame(1200, 760);
+        }
+        assert!(!app.motion.open);
+        let g = app.shared_state.lock().unwrap();
+        assert_eq!(g.doc.frames.len(), 8);
+        assert_eq!(g.doc.composite_pixel(3, 8, 4), Some(RgbaColor::WHITE));
+    }
+
+    #[test]
+    fn swap_side_panels_by_dragging_header() {
+        let mut app = make_test_app();
+        app.render_ui_frame(1200, 760);
+        app.input.mouse_x = TOOLS_W + 15;
+        app.input.mouse_y = CONTENT_Y + 7;
+        app.input.left_pressed = true;
+        app.input.left_down = true;
+        app.render_ui_frame(1200, 760);
+        app.input.mouse_x = app.fb.width as i32 - 20;
+        app.input.left_down = false;
+        app.input.left_released = true;
+        app.render_ui_frame(1200, 760);
+        assert!(app.prefs.swapped_panels);
+    }
+
+    #[test]
     fn keyboard_tool_switch_mid_drag_commits_stroke() {
         let mut app = make_test_app();
         let red = RgbaColor::rgb(230, 50, 40);
@@ -2504,8 +2612,8 @@ mod tests {
         app.input_mut().right_down = true;
         app.input_mut().middle_down = true;
         app.input_mut().space_down = true;
-        app.focused_input = Some("primary_hex");
-        app.active_slider = Some("timeline_fps");
+        app.ui_state.focused_input = Some("primary_hex");
+        app.ui_state.active_slider = Some("timeline_fps");
 
         app.handle_focus_lost();
 
@@ -2517,8 +2625,8 @@ mod tests {
         assert!(!app.input.right_down);
         assert!(!app.input.middle_down);
         assert!(!app.input.space_down);
-        assert!(app.focused_input.is_none());
-        assert!(app.active_slider.is_none());
+        assert!(app.ui_state.focused_input.is_none());
+        assert!(app.ui_state.active_slider.is_none());
     }
 
     #[test]
@@ -2592,19 +2700,19 @@ mod tests {
         assert_eq!(snap2.export_path_input, "picked/custom_sprite.png");
 
         // Closing modal / switching away from SpriteSheet clears modal-scoped focused_input
-        app.focused_input = Some("exp_cols");
+        app.ui_state.focused_input = Some("exp_cols");
         app.export_modal.mode = ExportMode::SingleFrame;
         app.render_ui_frame(1200, 760);
-        assert!(app.focused_input.is_none());
+        assert!(app.ui_state.focused_input.is_none());
 
         app.export_modal.open = false;
-        app.focused_input = Some("exp_path");
+        app.ui_state.focused_input = Some("exp_path");
         app.render_ui_frame(1200, 760);
-        assert!(app.focused_input.is_none());
+        assert!(app.ui_state.focused_input.is_none());
 
         app.new_canvas_modal.open = false;
-        app.focused_input = Some("nc_width");
+        app.ui_state.focused_input = Some("nc_width");
         app.render_ui_frame(1200, 760);
-        assert!(app.focused_input.is_none());
+        assert!(app.ui_state.focused_input.is_none());
     }
 }

@@ -1,14 +1,14 @@
 use crate::canvas::{SharedStudioState, ToolKind};
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::{tool_label, CanvasViewportState, McpStatus};
 
 pub const CLAUDE_TIER_NOTICE: &str =
     "Claude Free tier supported via MCP · Pro plan recommended for multi-pass sprite generation";
 
 pub fn show_status_bar(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     shared_state: &SharedStudioState,
     active_tool: ToolKind,

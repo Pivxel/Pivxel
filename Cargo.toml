@@ -1,6 +1,6 @@
 [package]
 name = "pivxel"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Pivxel/Pivxel.git"
@@ -9,7 +9,7 @@ readme = "README.md"
 
 [dependencies]
 winit = "0.30"
-wgpu = { version = "24", default-features = false, features = ["wgsl", "angle", "metal"] }
+kiwiui = { path = "kiwiui", version = "0.1.0", features = ["renderer", "serde", "clipboard"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 gif = "0.13"
 arboard = { version = "3", default-features = false }
@@ -39,4 +39,4 @@ codegen-units = 1
 
 # The GUI app is the root package; cli/ builds pivxel-cli.exe from the same library.
 [workspace]
-members = [".", "cli"]
+members = [".", "cli", "kiwiui"]

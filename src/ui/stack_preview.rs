@@ -8,7 +8,7 @@ use crate::canvas::stack::{render_stack, StackImage, StackOptions, MAX_STACK_STE
 use crate::canvas::{RgbaColor, SharedStudioState};
 
 use super::font::GLYPH_H;
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 const PANEL_W: i32 = 136;
@@ -125,7 +125,7 @@ impl StackPreviewState {
 }
 
 pub fn show_stack_preview(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     canvas_rect: Rect,
     shared_state: &SharedStudioState,
     st: &mut StackPreviewState,

@@ -4,7 +4,7 @@
 use crate::canvas::{SharedStudioState, MAX_HISTORY};
 
 use super::font::GLYPH_H;
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 const PANEL_W: i32 = 124;
@@ -37,7 +37,7 @@ impl HistoryPanelState {
 
 /// Returns the number of steps that should be applied when a row was clicked.
 pub fn show_history_panel(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     canvas_rect: Rect,
     shared_state: &SharedStudioState,
     st: &mut HistoryPanelState,

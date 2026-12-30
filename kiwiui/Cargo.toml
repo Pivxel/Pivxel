@@ -1,0 +1,25 @@
+[package]
+name = "kiwiui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Immediate-mode pixel UI with bitmap fonts, themed widgets and an optional wgpu renderer"
+repository = "https://github.com/Pivxel/Pivxel"
+readme = "README.md"
+keywords = ["ui", "pixel-art", "immediate-mode", "widgets"]
+categories = ["gui", "rendering"]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+clipboard = ["dep:arboard"]
+renderer = ["dep:wgpu", "dep:winit", "dep:tokio"]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+winit = { version = "0.30", optional = true }
+tokio = { version = "1", features = ["rt"], optional = true }
+wgpu = { optional = true, version = "24", default-features = false, features = ["wgsl", "angle", "metal"] }
+arboard = { optional = true, version = "3", default-features = false }

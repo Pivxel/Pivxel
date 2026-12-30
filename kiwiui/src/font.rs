@@ -1,4 +1,4 @@
-use crate::canvas::RgbaColor;
+use crate::RgbaColor;
 
 pub const GLYPH_W: i32 = 5;
 pub const GLYPH_H: i32 = 7;
@@ -119,9 +119,7 @@ fn compact_glyph_rows(ch: char) -> [u8; 5] {
     let mut rows = [0; 5];
     for (dy, (y0, y1)) in y_groups.iter().copied().enumerate() {
         for (dx, (x0, x1)) in x_groups.iter().copied().enumerate() {
-            let filled = (y0..y1).any(|sy| {
-                (x0..x1).any(|sx| (source[sy] & (1 << (4 - sx))) != 0)
-            });
+            let filled = (y0..y1).any(|sy| (x0..x1).any(|sx| (source[sy] & (1 << (4 - sx))) != 0));
             if filled {
                 rows[dy] |= 1 << (2 - dx);
             }

@@ -2,7 +2,7 @@
 
 use crate::canvas::{RgbaColor, SharedStudioState};
 
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drag {
@@ -94,7 +94,7 @@ fn geometry(rect: Rect) -> (f32, f32, f32, f32, Rect) {
     (cx, cy, r_out, r_in, sq)
 }
 
-pub fn show_color_wheel(ui: &mut PixUi<'_>, rect: Rect, shared: &SharedStudioState, st: &mut ColorWheelState) {
+pub fn show_color_wheel(ui: &mut KiwiUI<'_>, rect: Rect, shared: &SharedStudioState, st: &mut ColorWheelState) {
     let primary = shared.lock().expect("studio state lock").primary_color;
     st.sync_from(primary);
     let (cx, cy, r_out, r_in, sq) = geometry(rect);
@@ -191,7 +191,7 @@ pub fn color_panel_height(width: i32) -> i32 {
 }
 
 /// Panel with title, wheel and the current color's hex readout.
-pub fn show_color_panel(ui: &mut PixUi<'_>, rect: Rect, shared: &SharedStudioState, st: &mut ColorWheelState) {
+pub fn show_color_panel(ui: &mut KiwiUI<'_>, rect: Rect, shared: &SharedStudioState, st: &mut ColorWheelState) {
     ui.panel(rect);
     let th = ui.theme();
     ui.section_header(rect.x + 6, rect.y + 6, rect.w - 12, "COLOR");

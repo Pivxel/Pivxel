@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use crate::canvas::{SharedStudioState, ToolController};
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 use super::tag_modal::{next_tag_name, tag_color, TagModalState};
 use super::PlaybackState;
@@ -53,7 +53,7 @@ pub fn advance_playback(
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_timeline_panel(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
@@ -74,7 +74,7 @@ pub fn show_timeline_panel(
             d.fps.clamp(1, 24),
             d.tags.clone(),
             (0..d.frames.len())
-                .map(|i| (d.frame_duration_ms(i), d.frames[i].duration_ms.is_some()))
+                .map(|i| (d.frame_duration_ms(i), d.frames[i].duration_ms.is_some(), d.frames[i].layers[d.active_layer].motion.is_some()))
                 .collect::<Vec<_>>(),
             guard.frame_clipboard.is_some(),
         )
@@ -301,7 +301,7 @@ pub fn show_timeline_panel(
     let mut hovered_drop: Option<usize> = None;
     let mut frame_t0 = 0.0f64;
     for idx in 0..frame_count {
-        let (ms, custom) = durations[idx];
+        let (ms, custom, keyed) = durations[idx];
         let frame_dur = ms.max(1) as f64 / 1000.0;
         let t0 = frame_t0;
         let t1 = frame_t0 + frame_dur;
@@ -361,6 +361,15 @@ pub fn show_timeline_panel(
                     );
                 }
             }
+            let first = track.beats.partition_point(|&t| t < t0);
+            for &beat in track.beats[first..].iter().take_while(|&&t| t < t1) {
+                let x = ((beat - t0) * wf_w as f64 / frame_dur) as i32;
+                ui.buf.fill_rect(Rect::new(fr.x + 2 + x, fr.bottom() - 7, 1, 6), th.accent);
+            }
+        }
+        if keyed {
+            ui.buf.fill_rect(Rect::new(fr.x+3,fr.y+2,3,5),th.accent);
+            ui.buf.fill_rect(Rect::new(fr.x+2,fr.y+3,5,3),th.accent);
         }
         // Frames with their own timing get a small dot.
         if custom {

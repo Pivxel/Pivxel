@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::canvas::RgbaColor;
+use crate::RgbaColor;
 
 use super::font::{draw_text_into, measure_text, CHAR_ADVANCE, GLYPH_H};
 use super::skin::{icon_bitmap, IconKind, PatchKind, SkinAtlas, ThemeColors, COL_TEXT_SHADOW};
@@ -333,7 +333,8 @@ pub struct TextInputResp {
     pub focused: bool,
 }
 
-pub struct PixUi<'a> {
+/// Immediate-mode widgets for one frame. Create with [`crate::UiState::frame`].
+pub struct KiwiUI<'a> {
     pub buf: &'a mut PixelBuffer,
     pub skin: &'a SkinAtlas,
     pub input: &'a InputState,
@@ -366,7 +367,9 @@ pub struct TextEditState {
 impl TextEditState {
     /// Move focus to the next (or previous) input after a Tab press.
     pub fn resolve_tab(&mut self, focused: &mut Option<&'static str>) {
-        let Some((from, back)) = self.tab_request.take() else { return };
+        let Some((from, back)) = self.tab_request.take() else {
+            return;
+        };
         if self.order.is_empty() {
             return;
         }
@@ -381,15 +384,20 @@ impl TextEditState {
     }
 }
 
-impl<'a> PixUi<'a> {
+impl<'a> KiwiUI<'a> {
     pub fn hovered(&self, rect: Rect) -> bool {
         !self.modal_blocking
-            && self.buf.clip_rect().contains(self.input.mouse_x, self.input.mouse_y)
+            && self
+                .buf
+                .clip_rect()
+                .contains(self.input.mouse_x, self.input.mouse_y)
             && rect.contains(self.input.mouse_x, self.input.mouse_y)
     }
 
     pub fn hovered_unblocked(&self, rect: Rect) -> bool {
-        self.buf.clip_rect().contains(self.input.mouse_x, self.input.mouse_y)
+        self.buf
+            .clip_rect()
+            .contains(self.input.mouse_x, self.input.mouse_y)
             && rect.contains(self.input.mouse_x, self.input.mouse_y)
     }
 
@@ -410,7 +418,8 @@ impl<'a> PixUi<'a> {
     }
 
     pub fn draw_text_shadow(&mut self, x: i32, y: i32, text: &str, color: RgbaColor) {
-        self.buf.draw_text(x, y + 1, text, self.skin.colors.text_shadow);
+        self.buf
+            .draw_text(x, y + 1, text, self.skin.colors.text_shadow);
         self.buf.draw_text(x, y, text, color);
     }
 
@@ -423,7 +432,8 @@ impl<'a> PixUi<'a> {
         let lx = x + tw + 4;
         let lw = w - tw - 4;
         if lw > 4 {
-            self.buf.fill_rect(Rect::new(lx, y + GLYPH_H / 2, lw, 1), th.panel_hi);
+            self.buf
+                .fill_rect(Rect::new(lx, y + GLYPH_H / 2, lw, 1), th.panel_hi);
         }
     }
 
@@ -497,7 +507,11 @@ impl<'a> PixUi<'a> {
         let shift = if pressed { 1 } else { 0 };
         let text_w = measure_text(label);
         let icon_w = if icon.is_some() { 9 } else { 0 };
-        let gap = if icon.is_some() && !label.is_empty() { 3 } else { 0 };
+        let gap = if icon.is_some() && !label.is_empty() {
+            3
+        } else {
+            0
+        };
         let total_w = icon_w + gap + text_w;
         let start_x = rect.x + (rect.w - total_w) / 2 + shift;
 
@@ -681,7 +695,12 @@ impl<'a> PixUi<'a> {
                 st.anchor = a;
                 true
             }
-            fn insert(st: &mut TextEditState, chars: &mut Vec<char>, s: &str, max_len: usize) -> bool {
+            fn insert(
+                st: &mut TextEditState,
+                chars: &mut Vec<char>,
+                s: &str,
+                max_len: usize,
+            ) -> bool {
                 let mut any = false;
                 for ch in s.chars().filter(|c| !c.is_control()) {
                     if chars.len() >= max_len {
@@ -698,11 +717,19 @@ impl<'a> PixUi<'a> {
             fn word(chars: &[char], from: usize, right: bool) -> usize {
                 let mut i = from;
                 if right {
-                    while i < chars.len() && !chars[i].is_alphanumeric() { i += 1; }
-                    while i < chars.len() && chars[i].is_alphanumeric() { i += 1; }
+                    while i < chars.len() && !chars[i].is_alphanumeric() {
+                        i += 1;
+                    }
+                    while i < chars.len() && chars[i].is_alphanumeric() {
+                        i += 1;
+                    }
                 } else {
-                    while i > 0 && !chars[i - 1].is_alphanumeric() { i -= 1; }
-                    while i > 0 && chars[i - 1].is_alphanumeric() { i -= 1; }
+                    while i > 0 && !chars[i - 1].is_alphanumeric() {
+                        i -= 1;
+                    }
+                    while i > 0 && chars[i - 1].is_alphanumeric() {
+                        i -= 1;
+                    }
                 }
                 i
             }
@@ -714,7 +741,11 @@ impl<'a> PixUi<'a> {
                         let right = key == SimpleKey::Right;
                         let (a, b) = sel(st);
                         st.caret = if a != b && !shift {
-                            if right { b } else { a }
+                            if right {
+                                b
+                            } else {
+                                a
+                            }
                         } else if ctrl {
                             word(&chars, st.caret, right)
                         } else if right {
@@ -740,7 +771,11 @@ impl<'a> PixUi<'a> {
                     }
                     SimpleKey::Backspace => {
                         if !delete_sel(st, &mut chars) && st.caret > 0 {
-                            let from = if ctrl { word(&chars, st.caret, false) } else { st.caret - 1 };
+                            let from = if ctrl {
+                                word(&chars, st.caret, false)
+                            } else {
+                                st.caret - 1
+                            };
                             chars.drain(from..st.caret);
                             st.caret = from;
                             st.anchor = from;
@@ -749,7 +784,11 @@ impl<'a> PixUi<'a> {
                     }
                     SimpleKey::Delete => {
                         if !delete_sel(st, &mut chars) && st.caret < len {
-                            let to = if ctrl { word(&chars, st.caret, true) } else { st.caret + 1 };
+                            let to = if ctrl {
+                                word(&chars, st.caret, true)
+                            } else {
+                                st.caret + 1
+                            };
                             chars.drain(st.caret..to);
                         }
                         edited = true;
@@ -759,6 +798,7 @@ impl<'a> PixUi<'a> {
                             st.anchor = 0;
                             st.caret = len;
                         }
+                        #[cfg(feature = "clipboard")]
                         'c' | 'x' => {
                             let (a, b) = sel(st);
                             if a != b {
@@ -772,8 +812,11 @@ impl<'a> PixUi<'a> {
                                 }
                             }
                         }
+                        #[cfg(feature = "clipboard")]
                         'v' => {
-                            let pasted = arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok());
+                            let pasted = arboard::Clipboard::new()
+                                .ok()
+                                .and_then(|mut cb| cb.get_text().ok());
                             if let Some(s) = pasted {
                                 delete_sel(st, &mut chars);
                                 let one_line = s.lines().next().unwrap_or("").trim().to_string();
@@ -820,7 +863,10 @@ impl<'a> PixUi<'a> {
             }
             st.scroll = st.scroll.max(0);
 
-            if resp.committed || st.tab_request.is_some() || self.input.key_pressed(SimpleKey::Escape) {
+            if resp.committed
+                || st.tab_request.is_some()
+                || self.input.key_pressed(SimpleKey::Escape)
+            {
                 *self.focused_input = None;
                 st.last_focus = None;
                 resp.focused = false;
@@ -838,16 +884,21 @@ impl<'a> PixUi<'a> {
         self.buf.set_clip(inner.intersect(prev_clip));
         let ty = rect.y + (rect.h - GLYPH_H) / 2;
         if text.is_empty() && !focused_now {
-            self.buf.draw_text(inner.x + 1, ty, placeholder, th.text_dim);
+            self.buf
+                .draw_text(inner.x + 1, ty, placeholder, th.text_dim);
         } else {
             let scroll = if focused_now { self.text.scroll } else { 0 };
             let origin = inner.x + 1 - scroll;
             if focused_now {
-                let (a, b) = (self.text.caret.min(self.text.anchor), self.text.caret.max(self.text.anchor));
+                let (a, b) = (
+                    self.text.caret.min(self.text.anchor),
+                    self.text.caret.max(self.text.anchor),
+                );
                 if a != b {
                     let x0 = origin + a as i32 * CHAR_ADVANCE - 1;
                     let w = (b - a) as i32 * CHAR_ADVANCE + 1;
-                    self.buf.fill_rect(Rect::new(x0, ty - 2, w, GLYPH_H + 4), th.selection);
+                    self.buf
+                        .fill_rect(Rect::new(x0, ty - 2, w, GLYPH_H + 4), th.selection);
                 }
             }
             self.buf.draw_text(origin, ty, text, th.text);
@@ -855,7 +906,8 @@ impl<'a> PixUi<'a> {
                 let blink = (self.start_time.elapsed().as_millis() / 500) % 2 == 0;
                 if blink || self.text.caret != self.text.anchor {
                     let cx = origin + self.text.caret as i32 * CHAR_ADVANCE - 1;
-                    self.buf.fill_rect(Rect::new(cx, ty - 1, 1, GLYPH_H + 2), th.accent);
+                    self.buf
+                        .fill_rect(Rect::new(cx, ty - 1, 1, GLYPH_H + 2), th.accent);
                 }
             }
         }
@@ -884,7 +936,8 @@ impl<'a> PixUi<'a> {
         let th = self.skin.colors;
         let r = Rect::new(x, y, w, h);
         self.buf.reset_clip();
-        self.buf.fill_rect(Rect::new(r.x + 1, r.y + 1, r.w, r.h), th.outline);
+        self.buf
+            .fill_rect(Rect::new(r.x + 1, r.y + 1, r.w, r.h), th.outline);
         self.buf.fill_rect(r, th.tooltip_bg);
         self.buf.stroke_rect(r, th.tooltip_border);
         for (i, line) in lines.iter().enumerate() {
@@ -908,7 +961,12 @@ impl<'a> PixUi<'a> {
                     RgbaColor::new(135, 135, 135, 255)
                 };
                 self.buf.fill_rect(
-                    Rect::new(px, py, (inner.right() - px).min(4), (inner.bottom() - py).min(4)),
+                    Rect::new(
+                        px,
+                        py,
+                        (inner.right() - px).min(4),
+                        (inner.bottom() - py).min(4),
+                    ),
                     c,
                 );
             }
@@ -969,7 +1027,7 @@ mod text_input_tests {
             }
         }
         fn frame(&mut self) -> TextInputResp {
-            let mut ui = PixUi {
+            let mut ui = KiwiUI {
                 buf: &mut self.buf,
                 skin: &self.skin,
                 input: &self.input,

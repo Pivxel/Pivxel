@@ -598,7 +598,7 @@ impl CanvasDocument {
                 tiles: l.tiles.as_ref().map(|g| super::tilemap::TileGrid::new(g.cols, g.rows)),
                 text: None,
                 group: l.group.clone(),
-                link_group: None,
+                motion: None, link_group: None,
                 pixels: vec![
                     RgbaColor::TRANSPARENT;
                     (self.width as usize).saturating_mul(self.height as usize)
@@ -612,7 +612,8 @@ impl CanvasDocument {
     }
 
     pub fn duplicate_frame(&mut self) {
-        let cloned = self.frames[self.active_frame].clone();
+        let mut cloned = self.frames[self.active_frame].clone();
+        for layer in &mut cloned.layers { layer.motion = None; }
         let insert_idx = self.active_frame + 1;
         self.frames.insert(insert_idx, cloned);
         self.tags_frame_inserted_after(self.active_frame);

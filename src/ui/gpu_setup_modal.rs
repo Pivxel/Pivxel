@@ -1,7 +1,7 @@
 //! Opt-in installer for the CUDA libraries used by Turbo 2.
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 fn fit_text(text: &str, width: i32) -> String {
@@ -31,7 +31,7 @@ pub enum GpuSetupAction {
     Cancel,
 }
 
-pub fn show_gpu_setup_modal(ui: &mut PixUi<'_>, state: &mut GpuSetupModalState) -> Option<GpuSetupAction> {
+pub fn show_gpu_setup_modal(ui: &mut KiwiUI<'_>, state: &mut GpuSetupModalState) -> Option<GpuSetupAction> {
     if !state.open { return None; }
     ui.draw_dim_overlay();
     let mw = 292;

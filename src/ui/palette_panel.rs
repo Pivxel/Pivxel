@@ -1,11 +1,11 @@
 use crate::canvas::SharedStudioState;
 
 use super::menu_bar::MenuAction;
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 pub fn show_palette_panel(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     shared_state: &SharedStudioState,
     scroll_y: &mut i32,

@@ -4,7 +4,7 @@ use crate::canvas::ToolKind;
 use crate::prefs::{ToolHotkeys, ToolKey};
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 use super::tool_label;
 
@@ -28,7 +28,7 @@ impl HotkeysModalState {
 
 /// Returns `Some(new_hotkeys)` when the user clicks Save.
 pub fn show_hotkeys_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     st: &mut HotkeysModalState,
 ) -> Option<ToolHotkeys> {
     if !st.open {

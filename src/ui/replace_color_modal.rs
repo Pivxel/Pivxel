@@ -5,7 +5,7 @@ use crate::canvas::draw::replace_color_scoped;
 use crate::canvas::{parse_hex_color, RgbaColor, SharedStudioState, ToolController};
 
 use super::font::GLYPH_H;
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 #[derive(Clone, Debug, Default)]
@@ -36,7 +36,7 @@ impl ReplaceColorModalState {
 }
 
 pub fn show_replace_color_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
     modal: &mut ReplaceColorModalState,
@@ -126,7 +126,7 @@ pub fn show_replace_color_modal(
     }
 }
 
-fn close(ui: &mut PixUi<'_>, modal: &mut ReplaceColorModalState) {
+fn close(ui: &mut KiwiUI<'_>, modal: &mut ReplaceColorModalState) {
     if ui.focused_input.is_some_and(ReplaceColorModalState::owns_input) {
         *ui.focused_input = None;
     }

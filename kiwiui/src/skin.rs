@@ -1,5 +1,5 @@
-use crate::canvas::RgbaColor;
-use crate::prefs::ThemeKind;
+use crate::RgbaColor;
+use crate::ThemeKind;
 
 // Warm retro Aseprite-inspired pixel-art studio palette
 pub const COL_WORKSPACE_BG: RgbaColor = RgbaColor::new(28, 25, 36, 255);
@@ -366,7 +366,11 @@ fn build_bevel_patch(
         s.set(0, i, outline);
         s.set(8, i, outline);
     }
-    let lip = if sunken { mix(face, sh, 0.6) } else { mix(face, hi, 0.45) };
+    let lip = if sunken {
+        mix(face, sh, 0.6)
+    } else {
+        mix(face, hi, 0.45)
+    };
     for i in 1..8 {
         s.set(i, 1, lip);
     }
@@ -380,7 +384,11 @@ fn build_bevel_patch(
 
 /// Linear blend from `a` (t = 0) to `b` (t = 1), opaque.
 pub fn mix(a: RgbaColor, b: RgbaColor, t: f32) -> RgbaColor {
-    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    let l = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     RgbaColor::new(l(a.r, b.r), l(a.g, b.g), l(a.b, b.b), 255)
 }
 
@@ -416,7 +424,13 @@ impl SkinAtlas {
             panel: build_bevel_patch(c.panel_face, c.panel_hi, c.panel_sh, c.outline, false),
             sunken: build_bevel_patch(c.well_bg, c.well_hi, c.well_sh, c.outline, true),
             btn_normal: build_bevel_patch(c.btn_face, c.btn_hi, c.btn_sh, c.outline, false),
-            btn_hover: build_bevel_patch(c.btn_hover_face, c.btn_hover_hi, c.btn_sh, c.outline, false),
+            btn_hover: build_bevel_patch(
+                c.btn_hover_face,
+                c.btn_hover_hi,
+                c.btn_sh,
+                c.outline,
+                false,
+            ),
             btn_pressed: build_bevel_patch(c.btn_sh, c.btn_hi, c.outline, c.outline, true),
             btn_active: build_bevel_patch(
                 c.btn_active_face,

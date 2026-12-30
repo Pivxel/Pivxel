@@ -41,6 +41,8 @@ pub struct AudioTrack {
     pub duration_secs: f64,
     /// Peak amplitude (`0.0..=1.0`) per time bin (`1 / WAVEFORM_BINS_PER_SEC` s).
     pub peaks: Vec<f32>,
+    /// Estimated attack times in seconds.
+    pub beats: Vec<f64>,
 }
 
 impl AudioTrack {
@@ -95,6 +97,7 @@ impl AudioTrack {
             sample_rate,
             samples,
             duration_secs,
+            beats: estimate_beats(&peaks),
             peaks,
         })
     }
@@ -241,4 +244,29 @@ impl TimelineAudio {
         self.was_playing = true;
         self.last_frame = active_frame;
     }
+}
+
+/// Adaptive onset detector. Mark distinct attacks, without imposing a fixed tempo.
+fn estimate_beats(peaks: &[f32]) -> Vec<f64> {
+    let mut times = Vec::new();
+    let mut next = 0;
+    for (i, &amp) in peaks.iter().enumerate() {
+        if i < next || amp < 0.06 { continue; }
+        let window = &peaks[i.saturating_sub(24)..i];
+        let mean = window.iter().sum::<f32>() / window.len().max(1) as f32;
+        if amp > mean * 1.45 + 0.035 && amp > window.last().copied().unwrap_or(0.0) + 0.025 {
+            times.push(i as f64 / WAVEFORM_BINS_PER_SEC);
+            next = i + 18;
+        }
+    }
+    times
+}
+
+#[test]
+fn detects_separated_attacks() {
+    let mut peaks = [0.0; 120];
+    assert!(estimate_beats(&peaks).is_empty());
+    peaks[..5].fill(0.9);
+    peaks[60..70].fill(0.8);
+    assert_eq!(estimate_beats(&peaks), [0.0, 0.5]);
 }

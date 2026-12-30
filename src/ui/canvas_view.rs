@@ -1,6 +1,6 @@
 use crate::canvas::{brush_bounds, brush_offsets, CanvasDocument, RgbaColor, SharedStudioState, TextFont, TextObject, ToolController, ToolKind};
 
-use super::pixui::{InputState, PixUi, Rect, SimpleKey};
+use kiwiui::{InputState, KiwiUI, Rect, SimpleKey};
 use super::{CanvasViewportState, Vec2};
 
 const MAX_TEXT_CHARS: usize = 512;
@@ -494,7 +494,7 @@ fn screen_to_pixel(
 }
 
 pub fn show_canvas_view(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     avail_rect: Rect,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
@@ -1059,7 +1059,7 @@ mod tests {
 
     use super::*;
     use crate::canvas::StudioState;
-    use crate::ui::pixui::{InputState, PixelBuffer};
+    use kiwiui::{InputState, PixelBuffer};
     use crate::ui::skin::{COL_ACCENT_GOLD, SkinAtlas};
 
     struct TestHarness {
@@ -1103,7 +1103,7 @@ mod tests {
         }
 
         fn render(&mut self, tool: ToolKind) -> CanvasViewOutput {
-            let mut ui = PixUi {
+            let mut ui = KiwiUI {
                 buf: &mut self.buf,
                 skin: &self.skin,
                 input: &self.input,
@@ -1112,7 +1112,7 @@ mod tests {
                 tooltip: None,
                 modal_blocking: false,
                 start_time: Instant::now(),
-                text: &mut crate::ui::pixui::TextEditState::default(),
+                text: &mut kiwiui::TextEditState::default(),
             };
             show_canvas_view(
                 &mut ui,

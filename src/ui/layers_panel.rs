@@ -1,11 +1,11 @@
 use crate::canvas::{SharedStudioState, ToolController};
 
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 #[allow(clippy::too_many_arguments)]
 pub fn show_layers_panel(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,

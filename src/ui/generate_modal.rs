@@ -1,7 +1,7 @@
 //! Prompt dialog for PivAi Turbo 2 sprite generation.
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 #[derive(Clone, Debug, Default)]
@@ -17,7 +17,7 @@ impl GenerateSpriteModalState {
 }
 
 pub fn show_generate_sprite_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     modal: &mut GenerateSpriteModalState,
 ) -> Option<String> {
     if !modal.open {

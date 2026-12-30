@@ -1,7 +1,7 @@
 //! First-run download dialog for the Turbo 2 release assets.
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 #[derive(Clone, Debug, Default)]
@@ -18,7 +18,7 @@ pub enum Turbo2DownloadAction {
 }
 
 pub fn show_turbo2_download_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     state: &mut Turbo2DownloadModalState,
 ) -> Option<Turbo2DownloadAction> {
     if !state.open { return None; }

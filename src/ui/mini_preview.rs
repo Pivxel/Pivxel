@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::canvas::{RgbaColor, SharedStudioState};
 
-use super::pixui::{PixUi, Rect};
+use kiwiui::{KiwiUI, Rect};
 use super::skin::IconKind;
 
 const PANEL_W: i32 = 128;
@@ -121,7 +121,7 @@ impl MiniPreviewState {
 }
 
 pub fn show_mini_preview(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     canvas_rect: Rect,
     shared_state: &SharedStudioState,
     st: &mut MiniPreviewState,

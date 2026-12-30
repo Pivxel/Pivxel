@@ -6,14 +6,14 @@ use crate::canvas::tilemap::Tileset;
 use crate::canvas::{bresenham_line, RgbaColor, SharedStudioState, ToolController};
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 const CHECK_A: RgbaColor = RgbaColor::new(150, 146, 160, 255);
 const CHECK_B: RgbaColor = RgbaColor::new(112, 108, 124, 255);
 
 /// Draw tile pixels scaled into `r` over a checkerboard.
-fn draw_tile(ui: &mut PixUi<'_>, r: Rect, ts: &Tileset, px: &[RgbaColor]) {
+fn draw_tile(ui: &mut KiwiUI<'_>, r: Rect, ts: &Tileset, px: &[RgbaColor]) {
     let (tw, th) = (ts.tile_w as i32, ts.tile_h as i32);
     for y in 0..r.h {
         let ty = y * th / r.h;
@@ -35,7 +35,7 @@ pub struct TilesetPanelState {
 }
 
 pub fn show_tileset_panel(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     rect: Rect,
     shared: &SharedStudioState,
     tool_ctrl: &mut ToolController,
@@ -251,7 +251,7 @@ impl TileEditorState {
 }
 
 /// Zoomed editor for one tile. Every cell using the tile updates live.
-pub fn show_tile_editor(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut TileEditorState) {
+pub fn show_tile_editor(ui: &mut KiwiUI<'_>, shared: &SharedStudioState, st: &mut TileEditorState) {
     if !st.open {
         return;
     }
@@ -402,7 +402,7 @@ impl TilemapModalState {
 
 /// Returns a status message when a layer was created or converted.
 pub fn show_tilemap_modal(
-    ui: &mut PixUi<'_>,
+    ui: &mut KiwiUI<'_>,
     shared: &SharedStudioState,
     tool_ctrl: &mut ToolController,
     st: &mut TilemapModalState,
@@ -522,7 +522,7 @@ impl TileDialogs {
 }
 
 /// A grid of every tile; returns the one clicked.
-fn tile_picker(ui: &mut PixUi<'_>, area: Rect, ts: &Tileset, highlight: &[u32]) -> Option<u32> {
+fn tile_picker(ui: &mut KiwiUI<'_>, area: Rect, ts: &Tileset, highlight: &[u32]) -> Option<u32> {
     let cell = 16;
     let cols = ((area.w + 2) / (cell + 2)).max(1);
     let mut picked = None;
@@ -546,7 +546,7 @@ fn tile_picker(ui: &mut PixUi<'_>, area: Rect, ts: &Tileset, highlight: &[u32]) 
     picked
 }
 
-fn modal_window(ui: &mut PixUi<'_>, mw: i32, mh: i32, title: &str) -> (Rect, bool) {
+fn modal_window(ui: &mut KiwiUI<'_>, mw: i32, mh: i32, title: &str) -> (Rect, bool) {
     ui.modal_blocking = false;
     ui.draw_dim_overlay();
     let fb_w = ui.buf.width as i32;
@@ -576,7 +576,7 @@ impl TerrainModalState {
 }
 
 /// Set up a terrain: which tile goes with which connected sides.
-pub fn show_terrain_modal(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut TerrainModalState) {
+pub fn show_terrain_modal(ui: &mut KiwiUI<'_>, shared: &SharedStudioState, st: &mut TerrainModalState) {
     use crate::canvas::tilemap::{mask_label, SIDE_E, SIDE_N, SIDE_S, SIDE_W, TERRAIN_LAYOUT};
     if !st.open {
         return;
@@ -688,7 +688,7 @@ impl AnimModalState {
 }
 
 /// Animate a tile: the frames it cycles through and how fast.
-pub fn show_anim_modal(ui: &mut PixUi<'_>, shared: &SharedStudioState, st: &mut AnimModalState) {
+pub fn show_anim_modal(ui: &mut KiwiUI<'_>, shared: &SharedStudioState, st: &mut AnimModalState) {
     if !st.open {
         return;
     }

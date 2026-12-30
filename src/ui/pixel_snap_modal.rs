@@ -6,7 +6,7 @@ use crate::pixel_snap::{build_document, SnapImage};
 use crate::project;
 
 use super::font::{measure_text, GLYPH_H};
-use super::pixui::{PixUi, Rect, SimpleKey};
+use kiwiui::{KiwiUI, Rect, SimpleKey};
 use super::skin::IconKind;
 
 #[derive(Clone, Debug, Default)]
@@ -47,7 +47,7 @@ impl PixelSnapModalState {
     }
 }
 
-pub fn show_pixel_snap_modal(ui: &mut PixUi<'_>, modal: &mut PixelSnapModalState) -> Option<(crate::canvas::CanvasDocument, String)> {
+pub fn show_pixel_snap_modal(ui: &mut KiwiUI<'_>, modal: &mut PixelSnapModalState) -> Option<(crate::canvas::CanvasDocument, String)> {
     if !modal.open { return None; }
     ui.draw_dim_overlay();
     let mw = 264;
@@ -94,13 +94,15 @@ pub fn show_pixel_snap_modal(ui: &mut PixUi<'_>, modal: &mut PixelSnapModalState
         if let Some(image) = modal.image.as_ref() {
             match build_document(image, w, h, colors) {
                 Ok(doc) => {
-                let msg = format!("Snapped {} to {}x{} with a {}-color palette", name, w, h, doc.palette.colors.len());
-                modal.open = false;
-                modal.image = None;
-                modal.status = None;
-                close = true;
-                return Some((doc, msg));
-            }
+                    let msg = format!("Snapped {} to {}x{} with a {}-color palette", name, w, h, doc.palette.colors.len());
+                    if ui.focused_input.is_some_and(PixelSnapModalState::owns_input) {
+                        *ui.focused_input = None;
+                    }
+                    modal.open = false;
+                    modal.image = None;
+                    modal.status = None;
+                    return Some((doc, msg));
+                }
                 Err(e) => modal.status = Some(Err(e)),
             }
         }
