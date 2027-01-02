@@ -299,12 +299,12 @@ pub fn load_png_as_document(path: &Path) -> Result<CanvasDocument, String> {
     Ok(doc)
 }
 
-/// Open a .pivxel/.json project, a .png image or an .aseprite/.ase file.
+/// Open a .pivxel/.json project, a .png image, an .aseprite/.ase or a .piskel file.
 pub fn open_any(path: &Path) -> Result<CanvasDocument, String> {
     open_any_with_notes(path).map(|(doc, _)| doc)
 }
 
-/// Like `open_any`, plus what an import could not carry over (Aseprite).
+/// Like `open_any`, plus what an import could not carry over (Aseprite, Piskel).
 pub fn open_any_with_notes(path: &Path) -> Result<(CanvasDocument, Vec<String>), String> {
     let ext = path
         .extension()
@@ -315,6 +315,11 @@ pub fn open_any_with_notes(path: &Path) -> Result<(CanvasDocument, Vec<String>),
         "png" => load_png_as_document(path).map(|d| (d, Vec::new())),
         "aseprite" | "ase" => {
             let (mut doc, notes) = crate::aseprite::load_aseprite(path)?;
+            normalize(&mut doc);
+            Ok((doc, notes.skipped))
+        }
+        "piskel" => {
+            let (mut doc, notes) = crate::piskel::load_piskel(path)?;
             normalize(&mut doc);
             Ok((doc, notes.skipped))
         }
