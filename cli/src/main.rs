@@ -225,7 +225,7 @@ fn main() -> ExitCode {
 fn open(file: &Path) -> Result<CanvasDocument, String> {
     let (doc, notes) = open_any_with_notes(file)?;
     for note in notes {
-        eprintln!("warning: not imported: {}", note);
+        eprintln!("warning: not imported or changed: {}", note);
     }
     Ok(doc)
 }

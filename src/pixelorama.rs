@@ -4,7 +4,7 @@
 //! A `.pxo` is a zip holding `data.json` and the raw RGBA pixels of every cel
 //! in `image_data/frames/F/layer_L` (F and L count from 1).
 //! Format: https://github.com/Orama-Interactive/Pixelorama/blob/master/src/Autoload/OpenSave.gd
-//! Not carried over, with a note: 3D and audio layers, tilemap data, effects,
+//! Not carried over, with a note: indexed color mode, 3D and audio layers, tilemap data, effects,
 //! clipping masks, z-index, animated opacity, blend modes Pivxel lacks, pixels
 //! outside the canvas, tilesets, palettes, brushes, guides, reference images, vanishing
 //! points, tag colors, user data and author or license texts.
@@ -263,6 +263,9 @@ pub fn parse_pixelorama(bytes: &[u8]) -> Result<(CanvasDocument, ImportNotes), S
     let color_mode = int_or(&data, "color_mode", 5)?;
     if ![5, -1, 40, 48].contains(&color_mode) {
         return Err(format!("Unsupported Pixelorama color mode {}", color_mode));
+    }
+    if color_mode != 5 {
+        notes.add("indexed color mode (opened as RGBA)");
     }
 
     let file_layers = list(&data, "layers");
@@ -749,10 +752,10 @@ mod tests {
         data["pxo_version"] = json!(8);
         for mode in [-1, 5, 40, 48] {
             data["color_mode"] = json!(mode);
-            open(&data);
+            assert_eq!(noted(&open(&data).1, "indexed color mode (opened as RGBA)"), mode != 5, "{mode}");
         }
         data.as_object_mut().unwrap().remove("color_mode");
-        open(&data);
+        assert!(open(&data).1.is_empty());
         data["color_mode"] = json!(3);
         assert!(error(&data).contains("color mode 3"));
     }

@@ -680,7 +680,7 @@ impl PivxelApp {
                 self.view = View::Editor;
                 let mut msg = format!("Opened {}", project::display_name(Some(path)));
                 if !notes.is_empty() {
-                    msg.push_str(&format!(" (not imported: {})", notes.join(", ")));
+                    msg.push_str(&format!(" (not imported or changed: {})", notes.join(", ")));
                 }
                 let legacy = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(project::PROJECT_EXT) || e.eq_ignore_ascii_case("json"));
                 if legacy {
