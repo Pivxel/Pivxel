@@ -1,11 +1,37 @@
 use crate::canvas::{SharedStudioState, ToolKind};
 
-use super::font::{measure_text, GLYPH_H};
+use super::font::{measure_text, CHAR_ADVANCE, GLYPH_H};
 use kiwiui::{KiwiUI, Rect};
 use super::{tool_label, CanvasViewportState, McpStatus};
 
 pub const CLAUDE_TIER_NOTICE: &str =
     "Claude Free tier supported via MCP · Pro plan recommended for multi-pass sprite generation";
+
+/// Breaks `text` into lines of `cols` characters, as tooltips don't wrap, and says
+/// how many lines are left out after `rows`.
+fn wrap_tooltip(text: &str, cols: usize, rows: usize) -> String {
+    let (cols, rows) = (cols.max(1), rows.max(1));
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut rest = chars.as_slice();
+        while rest.len() > cols {
+            let cut = rest[..=cols].iter().rposition(|c| *c == ' ').filter(|&i| i > 0).unwrap_or(cols);
+            lines.push(rest[..cut].iter().collect());
+            rest = &rest[cut..];
+            if rest[0] == ' ' {
+                rest = &rest[1..];
+            }
+        }
+        lines.push(rest.iter().collect());
+    }
+    if lines.len() > rows {
+        let hidden = lines.len() - (rows - 1);
+        lines.truncate(rows - 1);
+        lines.push(format!("... and {} more lines", hidden));
+    }
+    lines.join("\n")
+}
 
 pub fn show_status_bar(
     ui: &mut KiwiUI<'_>,
@@ -121,6 +147,13 @@ pub fn show_status_bar(
         };
         let nx = (rect.right() - measure_text(t) - 6).max(x + 6);
         ui.buf.draw_text(nx, ty, t, c);
+        let cut_off = nx + measure_text(t) + 6 > rect.right();
+        if cut_off && ui.hovered(Rect::new(nx, rect.y + 2, rect.right() - nx, rect.h - 4)) {
+            // The room `draw_tooltip` has between its border and the screen edges.
+            let cols = (ui.buf.width as i32 - 11) / CHAR_ADVANCE;
+            let rows = (ui.buf.height as i32 - 10) / (GLYPH_H + 2);
+            ui.set_tooltip(wrap_tooltip(t, cols.max(1) as usize, rows.max(1) as usize));
+        }
         ui.buf.set_clip(prev_clip);
         return;
     }
@@ -133,4 +166,56 @@ pub fn show_status_bar(
     }
 
     ui.buf.set_clip(prev_clip);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::StudioState;
+    use crate::ui::skin::SkinAtlas;
+    use kiwiui::{InputState, PixelBuffer};
+
+    /// The tooltip with the mouse over the end of the bar, in a 640x400 window.
+    fn tooltip(notice: &str) -> Option<String> {
+        let mut ui = KiwiUI {
+            buf: &mut PixelBuffer::new(640, 400),
+            skin: &SkinAtlas::new(),
+            input: &InputState { mouse_x: 620, mouse_y: 392, ..Default::default() },
+            focused_input: &mut None,
+            active_slider: &mut None,
+            tooltip: None,
+            modal_blocking: false,
+            start_time: std::time::Instant::now(),
+            text: &mut kiwiui::TextEditState::default(),
+        };
+        show_status_bar(
+            &mut ui,
+            Rect::new(0, 384, 640, 16),
+            &StudioState::new_shared(),
+            ToolKind::Pencil,
+            &CanvasViewportState::default(),
+            &McpStatus::Off,
+            Some(&Ok(notice.to_string())),
+        );
+        ui.tooltip.take().map(|(_, _, text)| text)
+    }
+
+    #[test]
+    fn a_cut_off_notice_shows_whole_in_a_tooltip() {
+        assert_eq!(tooltip("Saved a.pvx"), None);
+        let long = format!("Opened a.pxo (not imported: {})", "effects of layer 'Body', ".repeat(20));
+        let tip = tooltip(&long).unwrap();
+        assert_eq!(tip.replace('\n', " "), long);
+        assert!(tip.lines().all(|l| measure_text(l) + 8 <= 636), "{tip}");
+        // More than a screen: the rest is counted, not dropped in silence.
+        let tip = tooltip(&"word ".repeat(5000)).unwrap();
+        assert!(tip.lines().count() as i32 * (GLYPH_H + 2) + 6 <= 396);
+        assert!(tip.ends_with("more lines"), "{tip}");
+    }
+
+    #[test]
+    fn tooltips_wrap_at_spaces_or_inside_long_words() {
+        assert_eq!(wrap_tooltip("ab cd efghijk", 5, 9), "ab cd\nefghi\njk");
+        assert_eq!(wrap_tooltip("a\nb\nc", 5, 2), "a\n... and 2 more lines");
+    }
 }

@@ -182,6 +182,32 @@ impl BlendMode {
         })
     }
 
+    /// Pixelorama layer blend mode id (format 4 and later); None for modes Pivxel lacks.
+    pub fn from_pixelorama(id: i64) -> Option<Self> {
+        Some(match id {
+            0 => BlendMode::Normal,
+            2 => BlendMode::Darken,
+            3 => BlendMode::Multiply,
+            4 => BlendMode::ColorBurn,
+            6 => BlendMode::Lighten,
+            7 => BlendMode::Screen,
+            8 => BlendMode::ColorDodge,
+            9 => BlendMode::Addition,
+            10 => BlendMode::Overlay,
+            11 => BlendMode::SoftLight,
+            12 => BlendMode::HardLight,
+            13 => BlendMode::Difference,
+            14 => BlendMode::Exclusion,
+            15 => BlendMode::Subtract,
+            16 => BlendMode::Divide,
+            17 => BlendMode::Hue,
+            18 => BlendMode::Saturation,
+            19 => BlendMode::Color,
+            20 => BlendMode::Luminosity,
+            _ => return None,
+        })
+    }
+
     /// Next mode in the list (wraps), or the previous one when `back`.
     pub fn cycle(self, back: bool) -> Self {
         let n = Self::ALL.len();
@@ -440,6 +466,20 @@ mod tests {
         assert_eq!(BlendMode::from_aseprite(18), Some(BlendMode::Divide));
         assert_eq!(BlendMode::from_aseprite(19), None);
         assert_eq!(BlendMode::Divide.cycle(false), BlendMode::Normal);
+    }
+
+    #[test]
+    fn pixelorama_ids() {
+        use BlendMode::*;
+        let ids = [0, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+        let modes = [
+            Normal, Darken, Multiply, ColorBurn, Lighten, Screen, ColorDodge, Addition, Overlay, SoftLight,
+            HardLight, Difference, Exclusion, Subtract, Divide, Hue, Saturation, Color, Luminosity,
+        ];
+        assert_eq!(ids.map(BlendMode::from_pixelorama), modes.map(Some));
+        for id in [-2, -1, 1, 5, 21, 22, 23] {
+            assert_eq!(BlendMode::from_pixelorama(id), None, "{}", id);
+        }
     }
 
     #[test]

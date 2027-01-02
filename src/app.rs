@@ -646,12 +646,13 @@ impl PivxelApp {
         }
         let mut dlg = rfd::FileDialog::new()
             .add_filter(
-                "Pivxel sprite, PNG or Aseprite",
-                &[project::PROJECT_EXT, project::BINARY_EXT, "png", "json", "aseprite", "ase"],
+                "Pivxel sprite, PNG, Aseprite or Pixelorama",
+                &[project::PROJECT_EXT, project::BINARY_EXT, "png", "json", "aseprite", "ase", "pxo"],
             )
             .add_filter("Pivxel project (.pivxel, .pvx)", &[project::PROJECT_EXT, project::BINARY_EXT, "json"])
             .add_filter("PNG image", &["png"])
-            .add_filter("Aseprite file", &["aseprite", "ase"]);
+            .add_filter("Aseprite file", &["aseprite", "ase"])
+            .add_filter("Pixelorama file", &["pxo"]);
         if let Some(d) = start_dir {
             dlg = dlg.set_directory(d);
         }

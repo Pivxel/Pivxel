@@ -14,7 +14,7 @@ use pivxel::canvas::{CanvasDocument, RgbaColor, StudioState};
 use pivxel::export::{export_frame_png_file, export_frames, export_gif_frames_file, export_sprite_sheet_frames_file};
 use pivxel::mcp::{handle_jsonrpc_value_with_outcome, tool_definitions};
 use pivxel::preview::{render_preview, OnionMode, PreviewOptions, ReferenceMode};
-use pivxel::project::{is_project_path, open_any, save_project};
+use pivxel::project::{is_project_path, open_any_with_notes, save_project};
 
 #[derive(Debug, Parser)]
 #[command(name = "pivxel-cli", version, about = "Pivxel from the command line: export, preview and edit sprites")]
@@ -221,10 +221,19 @@ fn main() -> ExitCode {
     }
 }
 
+/// Opens a sprite and reports on stderr what an import could not carry over.
+fn open(file: &Path) -> Result<CanvasDocument, String> {
+    let (doc, notes) = open_any_with_notes(file)?;
+    for note in notes {
+        eprintln!("warning: not imported: {}", note);
+    }
+    Ok(doc)
+}
+
 fn run(cmd: Cmd) -> Result<(), String> {
     match cmd {
         Cmd::New { file, size, frames, fps } => new(&file, &size, frames, fps),
-        Cmd::Info { file } => info(&open_any(&file)?),
+        Cmd::Info { file } => info(&open(&file)?),
         Cmd::Export {
             file,
             png,
@@ -264,7 +273,7 @@ fn run(cmd: Cmd) -> Result<(), String> {
             if !(1..=8).contains(&scale) {
                 return Err("--scale must be 1..8".into());
             }
-            let doc = open_any(&file)?;
+            let doc = open(&file)?;
             let (sheet_frames, play) = export_frames(&doc, tag.as_deref())?;
             if let Some(p) = png {
                 let f = frame.unwrap_or(doc.active_frame);
@@ -350,7 +359,7 @@ fn run(cmd: Cmd) -> Result<(), String> {
             Ok(())
         }
         Cmd::Preview { file, out, all, frame, tag, onion, scale, no_grid, tiled } => {
-            let doc = open_any(&file)?;
+            let doc = open(&file)?;
             let frames = if let Some(t) = tag {
                 doc.tag(&t)?.range()
             } else if let Some(f) = frame {
@@ -524,7 +533,7 @@ fn run_tool(file: &Path, tool: &str, args: &str, out: Option<PathBuf>, image_out
         return Err("Tool arguments must be a JSON object, e.g. '{\"fps\":12}'".into());
     }
     let state = StudioState::new_shared();
-    state.lock().map_err(|_| "state lock poisoned")?.doc = open_any(file)?;
+    state.lock().map_err(|_| "state lock poisoned")?.doc = open(file)?;
 
     let request = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -635,6 +644,15 @@ mod tests {
     fn size_parsing() {
         assert_eq!(parse_size("32x16").unwrap(), (32, 16));
         assert!(parse_size("32").is_err());
+    }
+
+    #[test]
+    fn pxo_files_go_to_the_pixelorama_reader() {
+        let path = std::env::temp_dir().join(format!("pivxel_cli_{}.pxo", std::process::id()));
+        std::fs::write(&path, "not a zip").unwrap();
+        let error = open(&path).unwrap_err();
+        std::fs::remove_file(&path).ok();
+        assert!(error.contains("Pixelorama"), "{}", error);
     }
 
     #[test]
