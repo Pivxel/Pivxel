@@ -974,9 +974,13 @@ impl CanvasDocument {
                 self.frames.len()
             ));
         }
+        Ok(self.composite_layers(&self.frames[frame_idx].layers))
+    }
+
+    pub(crate) fn composite_layers(&self, layers: &[Layer]) -> Vec<RgbaColor> {
         let len = (self.width as usize).saturating_mul(self.height as usize);
         let mut out = vec![RgbaColor::TRANSPARENT; len];
-        for layer in &self.frames[frame_idx].layers {
+        for layer in layers {
             if !self.effective_layer_visibility(layer) {
                 continue;
             }
@@ -985,7 +989,7 @@ impl CanvasDocument {
                 *dst = blend_pixel(*dst, with_opacity(src, eff_op), layer.blend);
             }
         }
-        Ok(out)
+        out
     }
 }
 

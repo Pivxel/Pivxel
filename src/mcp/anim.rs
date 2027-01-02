@@ -155,7 +155,7 @@ fn motion_tools() -> Vec<Value> {
  ("set_camera","Bake pan, rotation, scale and shake across all pixel layers using each frame's artwork. Positive x moves artwork right."),
  ("apply_animation","Bake a preset from the first cel of the active layer, replacing later cels. Float and bounce use y amplitude, shake uses shake in pixels.")
  ]{
- let mut props=json!({"x":{"type":"integer"},"y":{"type":"integer"},"angle":{"type":"integer","description":"Clockwise degrees"},"scale":{"type":"integer","minimum":1,"maximum":1600,"default":100},"opacity":{"type":"integer","minimum":0,"maximum":100,"default":100},"easing":{"type":"string","enum":["linear","ease_in","ease_out","ease_in_out","bounce","elastic"]}});
+ let mut props=json!({"x":{"type":"integer"},"y":{"type":"integer"},"angle":{"type":"integer","description":"Clockwise degrees"},"scale":{"type":"integer","minimum":1,"maximum":1600,"default":100},"opacity":{"type":"integer","minimum":0,"maximum":100,"default":100},"easing":{"oneOf":[{"type":"string","enum":["linear","ease_in","ease_out","ease_in_out","bounce","elastic"]},{"type":"object","required":["bezier"],"additionalProperties":false,"properties":{"bezier":{"description":"Percent [x1,y1,x2,y2], X 0..100, Y -50..150","type":"array","minItems":4,"maxItems":4,"items":{"type":"integer"}}}}]}});
  let mut required=vec![];
  if name=="set_keyframe"{
  props["frame_index"]=json!({"type":"integer","minimum":0});

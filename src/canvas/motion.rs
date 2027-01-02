@@ -12,15 +12,18 @@ pub enum Ease {
     EaseInOut,
     Bounce,
     Elastic,
+    /// Two control points in percent, [x1,y1,x2,y2].
+    Bezier([i16; 4]),
 }
 impl Ease {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Linear,
         Self::EaseIn,
         Self::EaseOut,
         Self::EaseInOut,
         Self::Bounce,
         Self::Elastic,
+        Self::Bezier([30, 0, 70, 100]),
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -30,6 +33,7 @@ impl Ease {
             Self::EaseInOut => "Ease in/out",
             Self::Bounce => "Bounce",
             Self::Elastic => "Elastic",
+            Self::Bezier(_) => "Custom",
         }
     }
     pub(crate) fn sample(self, t: f64) -> f64 {
@@ -37,6 +41,23 @@ impl Ease {
             return t;
         }
         match self {
+            Self::Bezier([x1, y1, x2, y2]) => {
+                // Solve x(u) = elapsed time before sampling y(u).
+                let cubic = |u: f64, a: i16, b: i16| {
+                    let v = 1.0 - u;
+                    0.03 * u * v * (v * a as f64 + u * b as f64) + u * u * u
+                };
+                let (mut lo, mut hi) = (0., 1.);
+                for _ in 0..28 {
+                    let u = (lo + hi) * 0.5;
+                    if cubic(u, x1, x2) < t {
+                        lo = u
+                    } else {
+                        hi = u
+                    }
+                }
+                cubic((lo + hi) * 0.5, y1, y2)
+            }
             Self::Linear => t,
             Self::EaseIn => t * t,
             Self::EaseOut => 1. - (1. - t).powi(2),
@@ -83,6 +104,13 @@ impl Default for Key {
 }
 impl Key {
     fn validate(self) -> Result<(), String> {
+        if let Ease::Bezier([x1, y1, x2, y2]) = self.easing {
+            if ![x1, x2].iter().all(|v| (0..=100).contains(v))
+                || ![y1, y2].iter().all(|v| (-50..=150).contains(v))
+            {
+                return Err("Curve handles out of range".into());
+            }
+        }
         if !(1..=1600).contains(&self.scale) {
             return Err("Scale must be 1-1600%".into());
         }
@@ -160,6 +188,44 @@ impl Mode {
         }
     }
 }
+pub(crate) struct MotionPlan {
+    from: usize,
+    mode: Mode,
+    pivot: (f64, f64),
+    poses: Vec<Key>,
+    pub starts: Vec<u64>,
+}
+
+impl MotionPlan {
+    fn render(&self, d: &CanvasDocument, offset: usize, j: usize) -> Option<Vec<RgbaColor>> {
+        let camera = self.mode == Mode::Camera;
+        if offset == 0 || (!camera && j != d.active_layer) {
+            return None;
+        }
+        let src = if camera {
+            (self.from + offset).min(d.frames.len() - 1)
+        } else {
+            self.from
+        };
+        Some(self.poses[offset].render(
+            &d.frames[src].layers[j].pixels,
+            d.width as i32,
+            d.height as i32,
+            self.pivot,
+        ))
+    }
+
+    pub fn preview(&self, d: &CanvasDocument, offset: usize) -> Vec<RgbaColor> {
+        let mut frame = d.frames[(self.from + offset).min(d.frames.len() - 1)].clone();
+        for (j, l) in frame.layers.iter_mut().enumerate() {
+            if let Some(pixels) = self.render(d, offset, j) {
+                l.pixels = pixels;
+            }
+        }
+        d.composite_layers(&frame.layers)
+    }
+}
+
 impl CanvasDocument {
     pub fn set_motion_key(&mut self, i: usize, key: Option<Key>) -> Result<(), String> {
         if let Some(k) = key {
@@ -181,17 +247,18 @@ impl CanvasDocument {
         Ok(())
     }
     /// Source artwork is sampled once, never from a resampled intermediate.
-    fn bake_motion(
-        &mut self,
+    pub(crate) fn plan_motion(
+        &self,
         from: usize,
         to: usize,
         mode: Mode,
         end: Key,
         shake: u32,
-    ) -> Result<(), String> {
+    ) -> Result<MotionPlan, String> {
         end.validate()?;
-        if from >= to || to >= self.frames.len() {
-            return Err("Choose two or more existing frames".into());
+        self.check_extension(to)?;
+        if from >= to || from >= self.frames.len() {
+            return Err("Choose a valid start and later end".into());
         }
         if shake > 512 {
             return Err("Shake must be 0-512 px".into());
@@ -223,7 +290,8 @@ impl CanvasDocument {
                 (bounds.1 + bounds.3) as f64 / 2.,
             )
         };
-        for f in &self.frames[from..=to] {
+        let last = self.frames.len() - 1;
+        for f in &self.frames[from..=to.min(last)] {
             for (j, l) in f.layers.iter().enumerate() {
                 if !camera && j != li {
                     continue;
@@ -233,22 +301,20 @@ impl CanvasDocument {
                 }
             }
         }
-        let pixels = source.pixels.clone();
+        let mut poses = vec![Key::default()];
         let mut times = vec![0u64];
         for i in from..to {
-            times.push(times.last().unwrap() + self.frame_duration_ms(i).max(1) as u64);
+            times.push(times.last().unwrap() + self.frame_duration_ms(i.min(last)).max(1) as u64);
         }
         let total = *times.last().unwrap() as f64;
         let mut keys = vec![(0, Key::default())];
         if mode == Mode::Tween {
-            for i in from + 1..to {
+            for i in from + 1..to.min(self.frames.len()) {
                 if let Some(key) = self.frames[i].layers[li].motion {
                     key.validate()?;
                     keys.push((i - from, key));
                 }
             }
-            self.frames[from].layers[li].motion = Some(Key::default());
-            self.frames[to].layers[li].motion = Some(end);
         }
         keys.push((to - from, end));
         let mut segment = 0;
@@ -289,23 +355,18 @@ impl CanvasDocument {
                 pose.x += (r * (i as f64 * 2.4).sin()).round() as i32;
                 pose.y += (r * (i as f64 * 3.7).cos()).round() as i32;
             }
-            for (j, l) in self.frames[from + i].layers.iter_mut().enumerate() {
-                if camera {
-                    l.pixels = pose.render(&l.pixels, w, h, pivot)
-                } else if j == li {
-                    l.pixels = pose.render(&pixels, w, h, pivot);
-                    if mode != Mode::Tween {
-                        l.motion = None
-                    }
-                }
-            }
+            poses.push(pose);
         }
-        Ok(())
+        times.push(times.last().unwrap() + self.frame_duration_ms(to.min(last)).max(1) as u64);
+        Ok(MotionPlan {
+            from,
+            mode,
+            pivot,
+            poses,
+            starts: times,
+        })
     }
-}
 
-impl CanvasDocument {
-    /// Only call inside apply_doc_change, which rolls back failed edits.
     pub fn apply_motion(
         &mut self,
         from: usize,
@@ -314,20 +375,42 @@ impl CanvasDocument {
         end: Key,
         shake: u32,
     ) -> Result<(), String> {
-        if from >= self.frames.len() || to <= from {
-            return Err("Choose a valid start and later end".into());
-        }
+        let plan = self.plan_motion(from, to, mode, end, shake)?;
         self.extend_motion(to)?;
-        self.bake_motion(from, to, mode, end, shake)
+        let li = self.active_layer;
+        if mode == Mode::Tween {
+            self.frames[from].layers[li].motion = Some(Key::default());
+            self.frames[to].layers[li].motion = Some(end);
+        }
+        for i in from + 1..=to {
+            for j in 0..self.frames[i].layers.len() {
+                if let Some(pixels) = plan.render(self, i - from, j) {
+                    let l = &mut self.frames[i].layers[j];
+                    l.pixels = pixels;
+                    if !matches!(mode, Mode::Tween | Mode::Camera) {
+                        l.motion = None;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
-    fn extend_motion(&mut self, to: usize) -> Result<(), String> {
+    fn check_extension(&self, to: usize) -> Result<(), String> {
         if to >= self.frames.len() {
             let extra = to - (self.frames.len() - 1);
             let per = self.width as u64 * self.height as u64 * self.frames[0].layers.len() as u64;
             if extra > 240 || per.saturating_mul(extra as u64) > 16_777_216 {
                 return Err("Too many new frames for one edit".into());
             }
+        }
+        Ok(())
+    }
+
+    fn extend_motion(&mut self, to: usize) -> Result<(), String> {
+        self.check_extension(to)?;
+        if to >= self.frames.len() {
+            let extra = to + 1 - self.frames.len();
             let active = self.active_frame;
             self.active_frame = self.frames.len() - 1;
             for _ in 0..extra {
@@ -348,6 +431,73 @@ mod tests {
         d.set_pixel(1, 4, RgbaColor::WHITE);
         d
     }
+    #[test]
+    fn preview_matches_every_baked_frame() {
+        let mut d = sprite();
+        d.duplicate_frame();
+        d.set_pixel(2, 4, RgbaColor::WHITE);
+        d.set_frame_duration(0, 200).unwrap();
+        d.set_frame_duration(1, 80).unwrap();
+        d.set_motion_key(
+            1,
+            Some(Key {
+                x: 3,
+                ..Key::default()
+            }),
+        )
+        .unwrap();
+        let original = d.clone();
+        let end = Key {
+            x: 6,
+            y: 2,
+            angle: 25,
+            easing: Ease::Bezier([30, -40, 70, 145]),
+            ..Key::default()
+        };
+        for mode in Mode::ALL {
+            let plan = d.plan_motion(0, 6, mode, end, 1).unwrap();
+            assert_eq!(plan.starts, [0, 200, 280, 360, 440, 520, 600, 680]);
+            let mut baked = d.clone();
+            baked.apply_motion(0, 6, mode, end, 1).unwrap();
+            for i in 0..=6 {
+                assert_eq!(
+                    plan.preview(&d, i),
+                    baked.composite_frame(i).unwrap(),
+                    "{mode:?} {i}"
+                );
+            }
+            assert_eq!(d, original);
+        }
+    }
+
+    #[test]
+    fn custom_timing_roundtrips_and_uses_time_axis() {
+        let curve = Ease::Bezier([10, 10, 85, 85]);
+        for i in 1..100 {
+            let t = i as f64 / 100.;
+            assert!((curve.sample(t) - t).abs() < 1e-7);
+        }
+        assert!(Ease::Bezier([25, 150, 75, 150]).sample(0.5) > 1.);
+        let key = Key {
+            easing: curve,
+            ..Key::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<Key>(&serde_json::to_string(&key).unwrap()).unwrap(),
+            key
+        );
+        assert_eq!(
+            serde_json::from_str::<Ease>(r#""ease_in""#).unwrap(),
+            Ease::EaseIn
+        );
+        assert!(Key {
+            easing: Ease::Bezier([101, 0, 90, 100]),
+            ..key
+        }
+        .validate()
+        .is_err());
+    }
+
     #[test]
     fn set_future_key_and_bake() {
         let mut d = sprite();

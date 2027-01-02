@@ -2100,6 +2100,10 @@ impl PivxelApp {
             // Keep spraying while the mouse is held still.
             soonest = Some(soonest.map_or(SPRAY_INTERVAL, |s| s.min(SPRAY_INTERVAL)));
         }
+        if self.motion.playing() {
+            let tick = Duration::from_millis(16);
+            soonest = Some(soonest.map_or(tick, |s| s.min(tick)));
+        }
         if let Some(wait) = soonest {
             Some(wait)
         } else if self.ui_state.focused_input.is_some() {
@@ -2550,8 +2554,20 @@ mod tests {
         app.render_ui_frame(1200, 760);
         assert!(app.motion.open);
         assert!(!app.commands.open);
-        let x = (app.fb.width as i32 - 312) / 2 + 8;
-        let y = (app.fb.height as i32 - 212) / 2;
+        let x = (app.fb.width as i32 - 496) / 2 + 8;
+        let y = (app.fb.height as i32 - 200) / 2;
+        // Edit timing, play, scrub, and toggle ghosts without touching the document.
+        let original = app.shared_state.lock().unwrap().doc.clone();
+        for (dx, dy) in [(50, 135), (142, 117), (374, 183), (397, 152), (459, 183)] {
+            app.input.mouse_x = x + dx;
+            app.input.mouse_y = y + dy;
+            app.input.left_pressed = true;
+            app.input.left_released = true;
+            app.render_ui_frame(1200, 760);
+            if dx == 374 { assert!(app.motion.playing()); }
+        }
+        assert!(!app.motion.playing());
+        assert_eq!(app.shared_state.lock().unwrap().doc, original);
         for (dx, dy) in [(175, 30), (240, 192)] {
             app.input.mouse_x = x + dx;
             app.input.mouse_y = y + dy;
