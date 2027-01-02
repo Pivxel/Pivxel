@@ -315,7 +315,7 @@ fn opt_i32(args: &Map<String, Value>, key: &str, default: i32) -> Result<i32, (i
     }
 }
 
-fn opt_f64(args: &Map<String, Value>, key: &str) -> Result<Option<f64>, (i64, String)> {
+pub(super) fn opt_f64(args: &Map<String, Value>, key: &str) -> Result<Option<f64>, (i64, String)> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v
@@ -325,7 +325,7 @@ fn opt_f64(args: &Map<String, Value>, key: &str) -> Result<Option<f64>, (i64, St
     }
 }
 
-fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, (i64, String)> {
+pub(super) fn opt_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, (i64, String)> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => req_str(args, key).map(Some),

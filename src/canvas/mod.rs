@@ -7,6 +7,7 @@ pub mod icon;
 pub mod layer;
 pub mod motion;
 pub mod lint;
+pub mod measure;
 pub mod palette;
 pub mod reference;
 pub mod recolor;

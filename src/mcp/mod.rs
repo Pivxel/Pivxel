@@ -3,6 +3,7 @@ mod art;
 mod tiles;
 mod sprite_ops;
 mod select;
+mod measure;
 mod sheets;
 mod render;
 mod text;

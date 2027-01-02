@@ -104,6 +104,7 @@ pub fn tool_definitions() -> Value {
         list.extend(super::anim::definitions());
         list.extend(super::sprite_ops::definitions());
         list.extend(super::select::definitions());
+        list.extend(super::measure::definitions());
         list.extend(super::sheets::definitions());
         list.extend(super::render::definitions());
         list.extend(super::text::definitions());
@@ -623,6 +624,7 @@ fn handle_tools_call(
         "get_canvas_state" => call_get_canvas_state(args, state),
         "set_text" => super::text::dispatch(tool_name, args, state).expect("text tool"),
         "select" => super::select::select(args, state),
+        "measure" => super::measure::measure(args, state),
         other => match super::art::dispatch(other, args, state).or_else(|| super::tiles::dispatch(other, args, state)).or_else(|| super::anim::dispatch(other, args, state)).or_else(|| super::sheets::dispatch(other, args, state)).or_else(|| super::render::dispatch(other, args, state)).or_else(|| super::sprite_ops::dispatch(other, args, state)) {
             Some(result) => result,
             None => Err((INVALID_PARAMS, format!("Unknown tool: {}", other))),
@@ -1253,7 +1255,7 @@ mod tests {
             Some(&cb),
         )
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 86);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 87);
         for name in ["set_keyframe", "tween_frames", "set_camera", "apply_animation", "detect_beats", "smart_recolor"] {
             assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name));
         }
