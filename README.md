@@ -170,6 +170,7 @@ When running in GUI mode, Pivxel also exposes `GET /health` on `http://127.0.0.1
 pivxel-cli new frog.pvx --size 32x32 --frames 6
 pivxel-cli info frog.pvx
 pivxel-cli run frog.pvx set_tag '{"name":"walk","from":2,"to":5,"direction":"ping_pong"}'
+pivxel-cli run frog.pvx measure '{"x":4,"y":18,"w":10,"h":12,"limits":{"width_max":[5,8]}}'
 pivxel-cli export frog.pvx --tag walk --sheet out/frog_walk.png --json --gif out/frog_walk.gif --scale 2
 pivxel-cli preview frog.pvx --tag walk --onion prev -o check.png
 pivxel-cli tools
@@ -229,7 +230,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 86 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 87 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -272,6 +273,7 @@ Pivxel exposes 86 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `set_frame_duration` | `duration_ms` *(required, 0 = use FPS)*, `frame_index` or `tag` | Hold a frame longer or shorter than the FPS (an anticipation pose, a hit flash). Used by playback, GIFs and sprite-sheet JSON. |
 | `export_cur` | `path` *(required)*, `hotspot_x`, `hotspot_y`, `scale` *(1..8, default 2)*, `frame_index` | Windows `.cur` cursor (32-bit with alpha) from one frame; the hotspot is the pixel that clicks, and the scaled size must fit 256×256. |
 | `lint` | `target`, `frame_index`, `check_palette`, `max_issues` | Finds stray pixels, specks, L-shaped double corners, semi-transparent pixels, near-duplicate and off-palette colors, with coordinates. |
+| `measure` | `x`, `y`, `w`, `h`, `colors`, `layer`, `frame_index`, `angle`, `origin`, `from`, `to`, `slice`, `runs_at`, `run_colors`, `line_colors`, `reference`, `limits` *(all optional)* | Read-only. Length, widths and tilt of one piece of a drawing (an arm, a hand), the runs across it at `runs_at` (fingers), and how much it looks like a `reference` piece, also mirrored or from another file, up to 256 px a side: `contour` (0 to 100), inner `lines` (-100 to 100) and `shift` (how far, in px, the piece sits from the reference at the best fit, [across, along] its own axes). `from`, `to` and `runs_at` need `angle`; `origin` goes with both pieces or neither. `pixels` and `bounds` are of the whole piece, without `from` and `to`. `tilt` is null when the stretch is too short, and misleading when `angle` is more than about 45 degrees off. With `limits` it answers `ok` and lists the `problems`. Results don't change when a piece moves on the canvas. |
 | `transform` | `op` *(rotate_cw, rotate_ccw, rotate_180, flip_x, flip_y, rotate, scale)*, `angle`, `width`, `height`, `x`, `y`, `w`, `h` | Rotate, flip or scale the selection (or the whole active layer) as one undo step. `rotate` takes any angle with RotSprite-style crisp edges; `scale` is nearest-neighbor to an exact size. x, y, w, h select the region first. |
 | `load_palette` | `path` *(required)* | Replace the palette from a `.gpl`, JASC `.pal` or `.hex` file. |
 | `save_palette` | `path` *(required)*, `format` *(gpl, pal, hex; default from extension)* | Write the palette to a file. |
