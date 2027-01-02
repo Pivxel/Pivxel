@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -580,6 +580,23 @@ impl CanvasDocument {
             below.opacity = 255;
             below.visible = !both_hidden;
         }
+        // Cels that are no longer identical can't stay linked: the next edit would copy one over the rest.
+        let mut first = HashMap::new();
+        let mut broken = HashSet::new();
+        for frame in &frames {
+            let cel = &frame.layers[idx - 1];
+            if let Some(gid) = cel.link_group {
+                if *first.entry(gid).or_insert(&cel.pixels) != &cel.pixels {
+                    broken.insert(gid);
+                }
+            }
+        }
+        for frame in &mut frames {
+            let cel = &mut frame.layers[idx - 1];
+            if cel.link_group.is_some_and(|gid| broken.contains(&gid)) {
+                cel.link_group = None;
+            }
+        }
         self.frames = frames;
         self.active_layer = idx - 1;
         Ok(format!("Merged into '{}'", merged_name))
@@ -1056,5 +1073,30 @@ mod tests {
         doc.move_frame(-1).unwrap();
         assert_eq!(doc.active_frame, 0);
         assert_eq!(doc.get_pixel(0, 0), Some(red));
+    }
+
+    #[test]
+    fn merge_down_keeps_only_links_between_identical_cels() {
+        let red = RgbaColor::rgb(255, 0, 0);
+        let blue = RgbaColor::rgb(0, 0, 255);
+        let mut doc = CanvasDocument::new_canvas(4, 4, RgbaColor::TRANSPARENT).unwrap();
+        for _ in 0..3 {
+            doc.add_frame();
+        }
+        let first = doc.link_layer_frames(0, 0, 1).unwrap();
+        doc.frames[2].layers[0].link_group = Some(first + 1);
+        doc.frames[3].layers[0].link_group = Some(first + 1);
+        doc.manage_layer("create", "Top").unwrap();
+        doc.active_frame = 1;
+        doc.set_pixel(1, 1, red);
+
+        doc.merge_layer_down().unwrap();
+        // A later stroke on frame 1 leaves what was merged into frame 2.
+        doc.active_frame = 0;
+        doc.set_pixel(0, 0, blue);
+        doc.sync_linked_cel(0, 0);
+        assert_eq!(doc.frames[1].layers[0].pixels[5], red);
+        let links: Vec<_> = doc.frames.iter().map(|f| f.layers[0].link_group).collect();
+        assert_eq!(links, [None, None, Some(first + 1), Some(first + 1)]);
     }
 }
