@@ -12,6 +12,7 @@ pub mod turbo2_assets;
 pub mod ui;
 pub mod sheet_import;
 pub mod mods;
+pub mod piskel;
 pub mod pixel_snap;
 pub mod audio;
 pub mod video;

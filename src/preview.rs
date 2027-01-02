@@ -391,6 +391,36 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard base64 with padding; ASCII whitespace is skipped.
+pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let val = |c: u8| -> Result<u32, String> {
+        Ok(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("Invalid base64".into()),
+        } as u32)
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.len() % 4 != 0 {
+        return Err("Invalid base64".into());
+    }
+    // Up to two `=` at the very end; anywhere else `val` rejects it.
+    let pad = bytes.iter().rev().take(2).take_while(|&&b| b == b'=').count();
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes[..bytes.len() - pad].chunks(4) {
+        let mut n = 0u32;
+        for (i, &b) in chunk.iter().enumerate() {
+            n |= val(b)? << (18 - 6 * i);
+        }
+        let bytes3 = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes3[..chunk.len() - 1]);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +431,22 @@ mod tests {
         assert_eq!(base64_encode(b"f"), "Zg==");
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn base64_decodes_what_it_encodes() {
+        let data: Vec<u8> = (0..=255).collect();
+        for n in 0..data.len() {
+            assert_eq!(base64_decode(&base64_encode(&data[..n])).unwrap(), &data[..n]);
+        }
+        assert_eq!(base64_decode(" Zm9v\r\nYmE=\t").unwrap(), b"fooba");
+    }
+
+    #[test]
+    fn base64_rejects_bad_input() {
+        for bad in ["Z", "Zg", "Zg=", "Zm9vY", "Zg==Zg==", "Z=g=", "Zm=v", "Z===", "====", "Zm9*", "Zm9-"] {
+            assert!(base64_decode(bad).is_err(), "{:?} was accepted", bad);
+        }
     }
 
     #[test]

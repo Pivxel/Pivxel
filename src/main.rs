@@ -47,7 +47,7 @@ struct Cli {
     #[arg(long, help = "Disable the built-in MCP HTTP/SSE server in GUI mode")]
     no_mcp_http: bool,
 
-    /// Sprite to open on launch (.pivxel, .pvx, .aseprite/.ase or .png).
+    /// Sprite to open on launch (.pivxel, .pvx, .aseprite/.ase, .piskel or .png).
     /// Windows passes this when you double-click an associated file.
     #[arg(value_name = "FILE")]
     file: Option<std::path::PathBuf>,
