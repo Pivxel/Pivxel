@@ -1,11 +1,40 @@
 use crate::canvas::{SharedStudioState, ToolKind};
 
-use super::font::{measure_text, GLYPH_H};
+use super::font::{measure_text, CHAR_ADVANCE, GLYPH_H};
 use kiwiui::{KiwiUI, Rect};
 use super::{tool_label, CanvasViewportState, McpStatus};
 
 pub const CLAUDE_TIER_NOTICE: &str =
     "Claude Free tier supported via MCP · Pro plan recommended for multi-pass sprite generation";
+
+/// Width a notice always gets at the end of the bar, over the sprite data if needed.
+const NOTICE_ROOM: i32 = 160;
+
+/// Breaks `text` into lines of `cols` characters, as tooltips don't wrap, and says
+/// how many lines are left out after `rows`.
+fn wrap_tooltip(text: &str, cols: usize, rows: usize) -> String {
+    let (cols, rows) = (cols.max(1), rows.max(1));
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut rest = chars.as_slice();
+        while rest.len() > cols {
+            let cut = rest[..=cols].iter().rposition(|c| *c == ' ').filter(|&i| i > 0).unwrap_or(cols);
+            lines.push(rest[..cut].iter().collect());
+            rest = &rest[cut..];
+            if rest[0] == ' ' {
+                rest = &rest[1..];
+            }
+        }
+        lines.push(rest.iter().collect());
+    }
+    if lines.len() > rows {
+        let hidden = lines.len() - (rows - 1);
+        lines.truncate(rows - 1);
+        lines.push(format!("... and {} more lines", hidden));
+    }
+    lines.join("\n")
+}
 
 pub fn show_status_bar(
     ui: &mut KiwiUI<'_>,
@@ -119,8 +148,23 @@ pub fn show_status_bar(
             Ok(m) => (m.as_str(), th.status_ok),
             Err(e) => (e.as_str(), th.status_err),
         };
-        let nx = (rect.right() - measure_text(t) - 6).max(x + 6);
+        let nx = (rect.right() - measure_text(t) - 6).max((x + 6).min(rect.right() - NOTICE_ROOM));
+        if nx < x + 6 {
+            // Paint the bar again over the data under the notice, and drop its tooltip.
+            ui.buf.set_clip(Rect::new(nx - 6, rect.y, rect.right() - nx + 6, rect.h).intersect(rect.inset(2)));
+            ui.panel(rect);
+            if ui.hovered(rect) {
+                ui.tooltip = None;
+            }
+        }
         ui.buf.draw_text(nx, ty, t, c);
+        let cut_off = nx + measure_text(t) + 6 > rect.right();
+        if cut_off && ui.hovered(Rect::new(nx, rect.y + 2, rect.right() - nx, rect.h - 4)) {
+            // The room `draw_tooltip` has between its border and the screen edges.
+            let cols = (ui.buf.width as i32 - 11) / CHAR_ADVANCE;
+            let rows = (ui.buf.height as i32 - 10) / (GLYPH_H + 2);
+            ui.set_tooltip(wrap_tooltip(t, cols.max(1) as usize, rows.max(1) as usize));
+        }
         ui.buf.set_clip(prev_clip);
         return;
     }
@@ -133,4 +177,86 @@ pub fn show_status_bar(
     }
 
     ui.buf.set_clip(prev_clip);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::StudioState;
+    use crate::ui::skin::SkinAtlas;
+    use kiwiui::{InputState, PixelBuffer};
+
+    /// The tooltip with the mouse over the end of the bar, and the pixels of its last 160 columns.
+    fn bar(notice: &str, width: i32, height: i32, layer: &str) -> (Option<String>, Vec<u8>) {
+        let state = StudioState::new_shared();
+        state.lock().unwrap().doc.active_layer_mut().name = layer.to_string();
+        let mut buf = PixelBuffer::new(width as u32, height as u32);
+        let mut ui = KiwiUI {
+            buf: &mut buf,
+            skin: &SkinAtlas::new(),
+            input: &InputState { mouse_x: width - 20, mouse_y: height - 8, ..Default::default() },
+            focused_input: &mut None,
+            active_slider: &mut None,
+            tooltip: None,
+            modal_blocking: false,
+            start_time: std::time::Instant::now(),
+            text: &mut kiwiui::TextEditState::default(),
+        };
+        show_status_bar(
+            &mut ui,
+            Rect::new(0, height - 16, width, 16),
+            &state,
+            ToolKind::Pencil,
+            &CanvasViewportState::default(),
+            &McpStatus::Listening(3000),
+            Some(&Ok(notice.to_string())),
+        );
+        let tip = ui.tooltip.take().map(|(_, _, text)| text);
+        let rows = buf.pixels.chunks_exact(width as usize * 4).skip(height as usize - 16);
+        let end = rows.flat_map(|row| row[row.len() - 160 * 4..].to_vec()).collect();
+        (tip, end)
+    }
+
+    fn tooltip(notice: &str, width: i32, height: i32, layer: &str) -> Option<String> {
+        bar(notice, width, height, layer).0
+    }
+
+    #[test]
+    fn a_cut_off_notice_shows_whole_in_a_tooltip() {
+        assert_eq!(tooltip("Saved a.pvx", 640, 400, "Layer 1"), None);
+        let long = format!("Opened a.pxo (not imported: {})", "effects of layer 'Body', ".repeat(20));
+        let tip = tooltip(&long, 640, 400, "Layer 1").unwrap();
+        assert_eq!(tip.replace('\n', " "), long);
+        assert!(tip.lines().all(|l| measure_text(l) + 8 <= 636), "{tip}");
+        // More than a screen: the rest is counted, not dropped in silence.
+        let tip = tooltip(&"word ".repeat(5000), 640, 400, "Layer 1").unwrap();
+        assert!(tip.lines().count() as i32 * (GLYPH_H + 2) + 6 <= 396);
+        assert!(tip.ends_with("more lines"), "{tip}");
+    }
+
+    #[test]
+    fn a_notice_shows_over_data_that_fills_the_bar() {
+        let long_name = "A layer name that fills the bar ".repeat(4);
+        let long = format!("Opened a.pxo (not imported or changed: {})", "effects of layer 'Body', ".repeat(5));
+        for (w, h, layer) in [(320, 210, "Layer 1"), (600, 380, long_name.as_str())] {
+            let (tip, end) = bar(&long, w, h, layer);
+            assert_eq!(tip.expect("a tooltip").replace('\n', " "), long, "{w}x{h}");
+            // Nothing of the data is left under the notice.
+            assert!(end == bar(&long, w, h, &long_name.repeat(2)).1, "{w}x{h}");
+            // A short notice shows whole, so it has no tooltip.
+            let (tip, saved) = bar("Saved a.pvx", w, h, layer);
+            assert_eq!(tip, None, "{w}x{h}");
+            assert!(saved != bar("Moved a.pvx", w, h, layer).1, "{w}x{h}");
+        }
+        // Wherever the MCP address falls, its tooltip doesn't show through the notice.
+        for n in 1..60 {
+            assert_eq!(tooltip("Saved a.pvx", 640, 400, &"x".repeat(n)), None, "{n}");
+        }
+    }
+
+    #[test]
+    fn tooltips_wrap_at_spaces_or_inside_long_words() {
+        assert_eq!(wrap_tooltip("ab cd efghijk", 5, 9), "ab cd\nefghi\njk");
+        assert_eq!(wrap_tooltip("a\nb\nc", 5, 2), "a\n... and 2 more lines");
+    }
 }

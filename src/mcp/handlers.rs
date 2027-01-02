@@ -308,7 +308,7 @@ fn base_tool_definitions() -> Value {
         },
         {
             "name": "load_project",
-            "description": "Open a Pivxel project (.pivxel/.json), a PNG, or an Aseprite file (.aseprite/.ase: layers, frames, durations, tags and palette) and replace the current document.",
+            "description": "Open a Pivxel project (.pivxel/.json), a PNG, an Aseprite file (.aseprite/.ase: layers, frames, durations, tags and palette) or a Pixelorama 1.x file (.pxo: layers, groups, linked cels, frames, durations and tags) and replace the current document. not_imported lists what an import left out or changed.",
             "inputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }
         },
         {
@@ -1011,7 +1011,7 @@ fn call_load_project(
     state: &SharedStudioState,
 ) -> Result<(ToolCallResult, bool), (i64, String)> {
     let path = req_str(args, "path")?;
-    // .pivxel/.json projects, PNGs and .aseprite/.ase files, validated and normalized.
+    // .pivxel/.json projects, PNGs, .aseprite/.ase and .pxo files, validated and normalized.
     let (doc, skipped) = match crate::project::open_any_with_notes(Path::new(path)) {
         Ok(r) => r,
         Err(e) => return Ok((tool_err(e), false)),
