@@ -33,6 +33,7 @@ const MAX_PIXEL_BYTES: u64 = 512 << 20;
 /// can't use up the memory in their bookkeeping.
 const MIN_CEL_BYTES: u64 = 1024;
 const MAX_NAME_CHARS: usize = 256;
+const MAX_REASON_CHARS: usize = 200;
 /// Hidden frames listed one by one in the note.
 const MAX_LISTED_FRAMES: usize = 10;
 
@@ -122,8 +123,16 @@ struct Chunk {
     png: String,
 }
 
+/// The reason is cut short: serde's errors repeat the text found in the file.
 fn damaged(why: impl std::fmt::Display) -> String {
+    let why: String = why.to_string().chars().take(MAX_REASON_CHARS).collect();
     format!("Piskel file is damaged: {}", why)
+}
+
+/// A number from the file as text: `Debug` writes huge and tiny ones as 1e308,
+/// where `Display` gives hundreds of digits.
+fn short_number(n: f64) -> String {
+    format!("{:?}", n).trim_end_matches(".0").to_string()
 }
 
 const OLD_FORMAT: &str = "This Piskel file has an old format. Open it in Piskel, save it again and import the new file";
@@ -195,7 +204,7 @@ fn frame_rate(given: Option<Loose>, notes: &mut Vec<String>) -> u32 {
         Some(Loose(Some(fps))) => {
             let used = fps.round().clamp(1.0, 24.0);
             if used != fps {
-                notes.push(format!("frame rate {} (Pivxel has 1 to 24 whole frames per second; set to {})", fps, used));
+                notes.push(format!("frame rate {} (Pivxel has 1 to 24 whole frames per second; set to {})", short_number(fps), used));
             }
             used as u32
         }
@@ -244,7 +253,7 @@ pub fn parse_piskel(bytes: &[u8]) -> Result<(CanvasDocument, ImportNotes), Strin
     match header.model_version.and_then(|v| v.0) {
         Some(v) if v == 2.0 => {}
         Some(v) if v == 0.0 || v == 1.0 => return Err(OLD_FORMAT.into()),
-        Some(v) => return Err(format!("Piskel format {} is not supported, only format 2", v)),
+        Some(v) => return Err(format!("Piskel format {} is not supported, only format 2", short_number(v))),
         None => return Err("Not a Piskel file of format 2 (no modelVersion). If it is an old one, open it in Piskel and save it again".into()),
     }
     let sprite = serde_json::from_slice::<Project>(bytes).map_err(damaged)?.piskel;
@@ -623,6 +632,40 @@ mod tests {
         let mut v = small(1);
         v["piskel"].as_object_mut().unwrap().remove("layers");
         assert!(error(&v).contains("damaged"));
+    }
+
+    #[test]
+    fn messages_stay_short_whatever_the_file_says() {
+        let long = "ñ".repeat(100_000);
+        let mut wide = small(1);
+        wide["piskel"]["width"] = json!(long);
+        let chunks = file(1, 1, vec![json!({"name": "a", "chunks": long}).to_string()]);
+        for v in [wide, chunks] {
+            let e = parse(&v).unwrap_err();
+            let count = e.chars().count();
+            assert!(count <= 250, "{} characters", count);
+            assert!(e.starts_with("Piskel file is damaged: invalid type: string \"ñ"), "{}", e);
+        }
+
+        for (n, shown) in [
+            (json!(0), "0"),
+            (json!(7.6), "7.6"),
+            (json!(30), "30"),
+            (json!(60), "60"),
+            (json!(1e308), "1e308"),
+            (json!(-1e308), "-1e308"),
+            (json!(1e-300), "1e-300"),
+        ] {
+            let mut v = small(1);
+            v["piskel"]["fps"] = n;
+            let note = notes(&v).remove(0);
+            assert!(note.starts_with(&format!("frame rate {} (", shown)), "{}", note);
+        }
+        for (n, shown) in [(json!(3), "3"), (json!(2.5), "2.5"), (json!(1e308), "1e308")] {
+            let mut v = small(1);
+            v["modelVersion"] = n;
+            assert_eq!(error(&v), format!("Piskel format {} is not supported, only format 2", shown));
+        }
     }
 
     /// A PNG that only declares its size: decoding its pixels would fail.
